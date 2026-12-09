@@ -41,8 +41,11 @@ def base_env(secret_files: dict[str, str]) -> dict[str, str]:
 
 @pytest.fixture(scope="session")
 def imap_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dovecot.Dovecot]:
-    if not dovecot.available():
-        pytest.skip("dovecot not installed (apt install dovecot-imapd)")
+    reason = dovecot.unavailable_reason()
+    if reason:
+        if os.environ.get("DRAFTBOX_REQUIRE_INTEGRATION"):
+            pytest.fail(f"integration tests required but unavailable: {reason}")
+        pytest.skip(reason)
     if os.geteuid() == 0:
         # pytest's tmp dirs are 0700; dovecot's unprivileged processes need +x.
         base = Path(tempfile.mkdtemp(prefix="draftbox-dovecot-"))

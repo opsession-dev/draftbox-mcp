@@ -27,7 +27,8 @@ jobs:
       - run: ruff format --check .
 
   test:
-    runs-on: ubuntu-latest
+    # Pinned: the integration-test helper targets dovecot 2.3 (ubuntu-24.04).
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -46,6 +47,8 @@ jobs:
           sudo systemctl stop dovecot || true
       - run: pip install -e ".[dev]"
       - run: pytest -v
+        env:
+          DRAFTBOX_REQUIRE_INTEGRATION: "1"
 
   docker:
     runs-on: ubuntu-latest

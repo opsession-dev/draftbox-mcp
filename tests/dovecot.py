@@ -98,8 +98,16 @@ class Dovecot:
             self.proc.kill()
 
 
-def available() -> bool:
-    return shutil.which("dovecot") is not None and shutil.which("openssl") is not None
+def unavailable_reason() -> str | None:
+    """Why the integration server cannot be started here, or None if it can."""
+    binary = shutil.which("dovecot")
+    if binary is None or shutil.which("openssl") is None:
+        return "dovecot/openssl not installed (apt install dovecot-imapd)"
+    version = subprocess.run([binary, "--version"], capture_output=True, text=True).stdout.strip()
+    major_minor = tuple(int(p) for p in version.split()[0].split(".")[:2]) if version else (0, 0)
+    if major_minor != (2, 3):
+        return f"test helper supports dovecot 2.3 only, found {version!r}"
+    return None
 
 
 def start(tmp: Path) -> Dovecot:
