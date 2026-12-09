@@ -26,6 +26,8 @@ services:
       # DRAFTBOX_NEW_DRAFT_ALLOWLIST: "colleague@example.com,@your-company.example"
       # DRAFTBOX_SUBJECT_PREFIX: "[KI]"
       # DRAFTBOX_MARKER_HEADER: "false"   # omit the X-Draftbox header in drafts
+      # DRAFTBOX_ALLOW_ORGANIZE: "true"    # allow create_mailbox / move_messages ...
+      # DRAFTBOX_ORGANIZE_TARGETS: "Immobilien/*"   # ... but only inside this area
       DRAFTBOX_ALLOWED_HOSTS: "127.0.0.1:8765,localhost:8765,draftbox:8765"
     secrets:
       - imap_password

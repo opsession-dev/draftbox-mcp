@@ -2,11 +2,14 @@
 
 Design rules enforced here:
 
-* Mailboxes are only ever opened read-only (``EXAMINE``) and bodies are fetched
-  with ``BODY.PEEK``, so reading never changes flags (no implicit ``\\Seen``).
-* The only write operation that exists is ``APPEND`` of a draft into the drafts
-  mailbox. There is no code path for STORE, COPY, MOVE, EXPUNGE, DELETE, CREATE
-  or RENAME.
+* Mailboxes are opened read-only (``EXAMINE``) and bodies are fetched with
+  ``BODY.PEEK``, so reading never changes flags (no implicit ``\\Seen``).
+* Writes are limited to: ``APPEND`` of a draft into the drafts mailbox, and -
+  only when organizing is enabled - ``CREATE`` of a mailbox and ``MOVE`` of
+  messages into mailboxes matching the configured organize patterns. Moving is
+  the only place a mailbox is selected read-write.
+* There is no code path for deleting messages or mailboxes, RENAME, or flag
+  changes (the ``\\Deleted`` flag is only used as part of a MOVE fallback).
 * There is no SMTP code at all.
 """
 
@@ -25,7 +28,7 @@ from email.parser import BytesHeaderParser
 
 from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientError, LoginError
-from imapclient.imapclient import DRAFTS
+from imapclient.imapclient import DELETED, DRAFTS
 
 from .config import ImapSettings
 
@@ -35,6 +38,32 @@ DRAFT_FLAG = rb"\Draft"
 SEEN_FLAG = rb"\Seen"
 FALLBACK_DRAFT_NAMES = ("Drafts", "Entwürfe", "INBOX.Drafts", "INBOX.Entwürfe", "Draft", "INBOX/Drafts")
 MAX_SEARCH_TERM = 200
+MAX_MOVE_UIDS = 50
+MAX_MAILBOX_NAME = 200
+# Never valid as an organize target, whatever the patterns say.
+PROTECTED_SPECIAL_USE = frozenset({"\\trash", "\\junk", "\\drafts", "\\sent", "\\all", "\\flagged"})
+PROTECTED_NAMES = frozenset(
+    {
+        "trash",
+        "papierkorb",
+        "spam",
+        "junk",
+        "junk e-mail",
+        "gelöscht",
+        "gelöschte elemente",
+        "gelöschte objekte",
+        "deleted items",
+        "deleted messages",
+        "drafts",
+        "entwürfe",
+        "sent",
+        "sent items",
+        "sent messages",
+        "gesendet",
+        "gesendete elemente",
+        "gesendete objekte",
+    }
+)
 _LIST_HEADER_FIELDS = b"BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)]"
 
 
@@ -123,10 +152,12 @@ class MailStore:
         drafts_mailbox: str | None,
         max_fetch_bytes: int,
         max_results: int,
+        organize_patterns: Sequence[str] = (),
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self._settings = settings
         self._patterns = tuple(readable_patterns)
+        self._organize_patterns = tuple(organize_patterns)
         self._drafts_override = drafts_mailbox
         self._max_fetch = max_fetch_bytes
         self.max_results = max_results
@@ -276,6 +307,80 @@ class MailStore:
             client.append(mailbox, raw, flags=(DRAFT_FLAG, SEEN_FLAG))
         return mailbox
 
+    # -- opt-in organize operations ----------------------------------------
+
+    @property
+    def organize_enabled(self) -> bool:
+        return bool(self._organize_patterns)
+
+    def _check_organize_target(self, name: str, flags: Sequence[bytes | str] = ()) -> None:
+        if not self.organize_enabled:
+            raise MailStoreError("organizing is disabled (DRAFTBOX_ALLOW_ORGANIZE)")
+        if not name or len(name) > MAX_MAILBOX_NAME or any(c in name for c in "\r\n\x00*%"):
+            raise MailStoreError("invalid mailbox name")
+        if name.upper() == "INBOX":
+            raise MailStoreError("INBOX is not a valid organize target")
+        special = {_flag_str(f).lower() for f in flags}
+        if special & PROTECTED_SPECIAL_USE or _last_segment(name) in PROTECTED_NAMES:
+            raise MailStoreError(f"{name!r} is a protected mailbox (trash, spam, drafts, sent, ...)")
+        if not any(fnmatch.fnmatchcase(name, p) for p in self._organize_patterns):
+            raise MailStoreError(
+                f"{name!r} is outside the allowed organize area ({', '.join(self._organize_patterns)})"
+            )
+
+    def create_mailbox(self, name: str) -> str:
+        """Create (and subscribe) a mailbox inside the allowed organize area."""
+        name = name.strip() if isinstance(name, str) else ""
+        self._check_organize_target(name)
+        with self._connect() as client:
+            existing = {str(n) for _f, _d, n in client.list_folders()}
+            if name in existing:
+                raise MailStoreError(f"mailbox {name!r} already exists")
+            client.create_folder(name)
+            with contextlib.suppress(IMAPClientError):
+                client.subscribe_folder(name)
+        return name
+
+    def move_messages(self, mailbox: str, uids: Sequence[int], target: str) -> int:
+        """Move messages into an existing mailbox inside the allowed organize area.
+
+        Flags (including \\Seen) are preserved. Nothing is ever deleted: without
+        the MOVE extension the fallback is COPY + \\Deleted + UID EXPUNGE of exactly
+        these UIDs, and servers without UIDPLUS are refused.
+        """
+        clean = sorted({u for u in uids if isinstance(u, int) and not isinstance(u, bool) and u > 0})
+        if not clean or len(clean) != len(list(uids)):
+            raise MailStoreError("uids must be distinct positive integers")
+        if len(clean) > MAX_MOVE_UIDS:
+            raise MailStoreError(f"at most {MAX_MOVE_UIDS} messages per call")
+        if target == mailbox:
+            raise MailStoreError("source and target are the same mailbox")
+        self._require_readable(mailbox)
+        if not self.is_readable(target):
+            raise MailStoreError(f"target {target!r} is not readable (see DRAFTBOX_READABLE_MAILBOXES)")
+        with self._connect() as client:
+            folders = {str(n): flags for flags, _d, n in client.list_folders()}
+            if target not in folders:
+                raise MailStoreError(f"target mailbox {target!r} does not exist (create it first)")
+            self._check_organize_target(target, folders[target])
+            if mailbox not in folders:
+                raise MailStoreError(f"mailbox {mailbox!r} does not exist")
+            # The only read-write select in this module.
+            client.select_folder(mailbox, readonly=False)
+            found = set(client.fetch(clean, [b"FLAGS"]))
+            missing = [u for u in clean if u not in found]
+            if missing:
+                raise MailStoreError(f"message(s) not found in {mailbox!r}: {missing}")
+            if client.has_capability("MOVE"):
+                client.move(clean, target)
+            elif client.has_capability("UIDPLUS"):
+                client.copy(clean, target)
+                client.add_flags(clean, [DELETED], silent=True)
+                client.uid_expunge(clean)
+            else:
+                raise MailStoreError("server supports neither MOVE nor UIDPLUS; refusing to move safely")
+        return len(clean)
+
 
 def _parse_list_headers(parser: BytesHeaderParser, raw: bytes) -> dict[str, str]:
     out: dict[str, str] = {}
@@ -291,6 +396,12 @@ def _parse_list_headers(parser: BytesHeaderParser, raw: bytes) -> dict[str, str]
         if value is not None:
             out[name] = " ".join(str(value).split())
     return out
+
+
+def _last_segment(name: str) -> str:
+    for sep in ("/", "."):
+        name = name.rsplit(sep, 1)[-1]
+    return name.strip().lower()
 
 
 def _safe_logout(client: IMAPClient) -> None:

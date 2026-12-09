@@ -10,9 +10,8 @@ from pathlib import Path
 SRC = Path(__file__).parent.parent / "src" / "draftbox_mcp"
 
 FORBIDDEN_IMPORTS = {"smtplib", "aiosmtplib", "smtpd", "aiosmtpd", "subprocess", "requests", "httpx", "urllib"}
-# IMAPClient methods that modify or remove existing mail or folders.
+# IMAPClient methods that must never be used anywhere.
 FORBIDDEN_CALLS = {
-    "add_flags",
     "remove_flags",
     "set_flags",
     "add_gmail_labels",
@@ -21,18 +20,22 @@ FORBIDDEN_CALLS = {
     "delete_messages",
     "undelete_messages",
     "expunge",
-    "uid_expunge",
-    "copy",
-    "move",
-    "create_folder",
     "delete_folder",
     "rename_folder",
-    "subscribe_folder",
     "unsubscribe_folder",
     "multiappend",
     "send_message",
     "sendmail",
     "_imap",
+}
+# Write methods allowed only inside the named functions (opt-in organize feature).
+RESTRICTED_CALLS = {
+    "create_folder": {"create_mailbox"},
+    "subscribe_folder": {"create_mailbox"},
+    "move": {"move_messages"},
+    "copy": {"move_messages"},
+    "add_flags": {"move_messages"},
+    "uid_expunge": {"move_messages"},
 }
 
 
@@ -53,11 +56,37 @@ def test_no_forbidden_imports():
             assert not bad, f"{path.name} imports {bad}"
 
 
+def _functions(tree):
+    """Yield (function_name, node) for every node, attributed to its innermost function."""
+
+    def visit(node, func):
+        for child in ast.iter_child_nodes(node):
+            name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else func
+            yield name, child
+            yield from visit(child, name)
+
+    yield from visit(tree, None)
+
+
 def test_no_forbidden_imap_calls():
     for path, tree in _modules():
-        for node in ast.walk(tree):
+        for func, node in _functions(tree):
             if isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_CALLS:
                 raise AssertionError(f"{path.name}:{node.lineno} uses .{node.attr}")
+            if isinstance(node, ast.Attribute) and node.attr in RESTRICTED_CALLS:
+                assert func in RESTRICTED_CALLS[node.attr], (
+                    f"{path.name}:{node.lineno} uses .{node.attr} outside {RESTRICTED_CALLS[node.attr]}"
+                )
+
+
+def test_deleted_flag_only_used_for_move_fallback():
+    for path, tree in _modules():
+        for _func, node in _functions(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_flags":
+                flags = node.args[1]
+                assert isinstance(flags, ast.List) and [getattr(e, "id", None) for e in flags.elts] == ["DELETED"], (
+                    f"{path.name}:{node.lineno} add_flags may only set DELETED"
+                )
 
 
 def test_only_one_append_call_site():
@@ -72,16 +101,15 @@ def test_only_one_append_call_site():
 
 
 def test_folders_only_opened_readonly():
+    """Read-write select is allowed only inside move_messages."""
     for path, tree in _modules():
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "select_folder"
-            ):
-                kw = {k.arg: k.value for k in node.keywords}
-                assert "readonly" in kw and isinstance(kw["readonly"], ast.Constant) and kw["readonly"].value is True, (
-                    f"{path.name}:{node.lineno} select_folder without readonly=True"
+        for func, node in _functions(tree):
+            is_call = isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            if is_call and node.func.attr == "select_folder":
+                ro = {k.arg: k.value for k in node.keywords}.get("readonly")
+                assert isinstance(ro, ast.Constant), f"{path.name}:{node.lineno} readonly must be a literal"
+                assert ro.value is True or func == "move_messages", (
+                    f"{path.name}:{node.lineno} read-write select_folder outside move_messages"
                 )
 
 
