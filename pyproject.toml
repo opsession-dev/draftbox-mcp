@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "draftbox-mcp"
+dynamic = ["version"]
+description = "Draft-only IMAP gateway for AI agents (MCP). Agents can read mail and prepare drafts, but can never send."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "opsession-dev" }]
+keywords = ["mcp", "imap", "email", "ai-agents", "prompt-injection", "security"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Communications :: Email",
+  "Topic :: Security",
+]
+dependencies = [
+  "mcp>=2.3,<3",
+  "imapclient>=3.0,<5",
+  "uvicorn>=0.30",
+  "anyio>=4",
+  "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "httpx>=0.27", "ruff>=0.6"]
+
+[project.scripts]
+draftbox-mcp = "draftbox_mcp.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/opsession-dev/draftbox-mcp"
+
+[tool.hatch.version]
+path = "src/draftbox_mcp/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/draftbox_mcp"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "SIM", "RUF"]
+ignore = ["S101", "BLE001", "S110", "RUF001", "RUF002", "RUF003", "SIM905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B011"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = ["integration: needs a local dovecot binary"]

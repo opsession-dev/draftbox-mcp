@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install "ruff>=0.6"
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dovecot (local IMAP server for integration tests)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q dovecot-imapd
+          sudo systemctl stop dovecot || true
+      - run: pip install -e ".[dev]"
+      - run: pytest -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -t draftbox-mcp:ci .
+      - name: Smoke test (must refuse to start without secrets)
+        run: |
+          set +e
+          docker run --rm -e DRAFTBOX_IMAP_HOST=x -e DRAFTBOX_IMAP_USER=y draftbox-mcp:ci
+          code=$?
+          test "$code" = "2"
+      - name: Smoke test (must refuse a password passed via env)
+        run: |
+          set +e
+          docker run --rm -e DRAFTBOX_IMAP_HOST=x -e DRAFTBOX_IMAP_USER=y -e DRAFTBOX_IMAP_PASSWORD=z draftbox-mcp:ci 2>&1 | tee out.txt
+          grep -q "must not be passed as environment variables" out.txt
