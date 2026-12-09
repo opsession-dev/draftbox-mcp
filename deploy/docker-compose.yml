@@ -1,0 +1,58 @@
+# Example deployment. Copy this directory, create the two secret files and run
+#   docker compose up -d
+#
+#   mkdir -p secrets && chmod 700 secrets
+#   printf '%s' 'your-imap-password' > secrets/imap_password
+#   openssl rand -hex 32 > secrets/draftbox_token
+#   sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*
+#
+# (Compose bind-mounts file secrets with their host owner/mode; the container
+#  runs as uid 10001, so the files must be readable by that uid.)
+#
+# The agent only ever gets the URL and the token - never the IMAP password.
+
+services:
+  draftbox:
+    image: ghcr.io/opsession-dev/draftbox-mcp:latest
+    # build: ..   # or build from a local checkout
+    restart: unless-stopped
+    environment:
+      DRAFTBOX_IMAP_HOST: imap.ionos.de
+      DRAFTBOX_IMAP_USER: you@example.com
+      DRAFTBOX_FROM: "Your Name <you@example.com>"
+      # DRAFTBOX_READABLE_MAILBOXES: "INBOX,Archiv/*"
+      # DRAFTBOX_DRAFTS_MAILBOX: "Entwürfe"
+      # DRAFTBOX_NEW_DRAFT_ALLOWLIST: "colleague@example.com,@your-company.example"
+      # DRAFTBOX_SUBJECT_PREFIX: "[KI]"
+      DRAFTBOX_ALLOWED_HOSTS: "127.0.0.1:8765,localhost:8765,draftbox:8765"
+    secrets:
+      - imap_password
+      - draftbox_token
+    ports:
+      # Only reachable from this machine. Agents in other containers use the
+      # "agents" network and http://draftbox:8765/mcp instead.
+      - "127.0.0.1:8765:8765"
+    networks: [agents, egress]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+
+  # Example: an agent container that can reach draftbox but NOT the internet
+  # (and therefore no SMTP server). Remove if your agent runs elsewhere.
+  # agent:
+  #   image: your-agent-image
+  #   networks: [agents]
+
+secrets:
+  imap_password:
+    file: ./secrets/imap_password
+  draftbox_token:
+    file: ./secrets/draftbox_token
+
+networks:
+  agents:
+    internal: true   # no route to the outside world
+  egress: {}         # draftbox needs this to reach the IMAP server

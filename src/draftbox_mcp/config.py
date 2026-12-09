@@ -1,0 +1,179 @@
+"""Configuration loading.
+
+All configuration comes from environment variables. Secrets (the IMAP password
+and the bearer token) are *only* read from files, never from environment
+variables: environment variables leak via ``docker inspect``, ``/proc/<pid>/environ``
+and child processes, which is exactly what this project is meant to prevent.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .addresses import AddressAllowlist, extract_address, normalize_address
+
+ENV_PREFIX = "DRAFTBOX_"
+
+# Environment variables that must never be used. If any of them is set we refuse
+# to start, so a misconfiguration cannot silently put a secret into the env.
+FORBIDDEN_SECRET_ENV_VARS = (
+    "DRAFTBOX_IMAP_PASSWORD",
+    "DRAFTBOX_AUTH_TOKEN",
+    "IMAP_PASSWORD",
+)
+
+MIN_TOKEN_LENGTH = 32
+
+
+class ConfigError(ValueError):
+    """Raised for invalid or missing configuration."""
+
+
+@dataclass(frozen=True)
+class ImapSettings:
+    host: str
+    port: int
+    user: str
+    password: str = field(repr=False)
+    security: str  # "ssl" or "starttls"
+    timeout: float
+
+
+@dataclass(frozen=True)
+class Settings:
+    imap: ImapSettings
+    auth_token: str = field(repr=False)
+    listen_host: str
+    listen_port: int
+    allowed_hosts: tuple[str, ...]
+    readable_mailboxes: tuple[str, ...]
+    drafts_mailbox: str | None
+    from_address: str
+    own_addresses: frozenset[str]
+    new_draft_allowlist: AddressAllowlist
+    subject_prefix: str
+    max_body_chars: int
+    max_message_chars: int
+    max_fetch_bytes: int
+    max_results: int
+    max_recipients: int
+    audit_log_file: str | None
+
+
+def _get(env: Mapping[str, str], name: str, default: str | None = None) -> str | None:
+    value = env.get(ENV_PREFIX + name)
+    if value is None:
+        return default
+    value = value.strip()
+    return value if value else default
+
+
+def _require(env: Mapping[str, str], name: str) -> str:
+    value = _get(env, name)
+    if value is None:
+        raise ConfigError(f"{ENV_PREFIX}{name} is required")
+    return value
+
+
+def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 1) -> int:
+    raw = _get(env, name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{ENV_PREFIX}{name} must be an integer, got {raw!r}") from exc
+    if value < minimum:
+        raise ConfigError(f"{ENV_PREFIX}{name} must be >= {minimum}")
+    return value
+
+
+def _list(env: Mapping[str, str], name: str, default: str = "") -> tuple[str, ...]:
+    raw = _get(env, name, default) or ""
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def read_secret_file(path: str, what: str) -> str:
+    p = Path(path)
+    try:
+        value = p.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"{what} file not found: {path}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read {what} file {path}: {exc.strerror}") from exc
+    # Strip a single trailing newline (editors add one), nothing else.
+    value = value.rstrip("\r\n")
+    if not value:
+        raise ConfigError(f"{what} file is empty: {path}")
+    return value
+
+
+def load_settings(env: Mapping[str, str] | None = None) -> Settings:
+    env = os.environ if env is None else env
+
+    leaked = [name for name in FORBIDDEN_SECRET_ENV_VARS if env.get(name)]
+    if leaked:
+        raise ConfigError(
+            "refusing to start: secrets must not be passed as environment variables "
+            f"({', '.join(leaked)}). Use DRAFTBOX_IMAP_PASSWORD_FILE / "
+            "DRAFTBOX_AUTH_TOKEN_FILE (e.g. Docker secrets) instead."
+        )
+
+    security = (_get(env, "IMAP_SECURITY", "ssl") or "ssl").lower()
+    if security not in ("ssl", "starttls"):
+        raise ConfigError("DRAFTBOX_IMAP_SECURITY must be 'ssl' or 'starttls' (plaintext is not supported)")
+
+    imap_user = _require(env, "IMAP_USER")
+    imap = ImapSettings(
+        host=_require(env, "IMAP_HOST"),
+        port=_int(env, "IMAP_PORT", 993 if security == "ssl" else 143),
+        user=imap_user,
+        password=read_secret_file(_get(env, "IMAP_PASSWORD_FILE", "/run/secrets/imap_password"), "IMAP password"),
+        security=security,
+        timeout=float(_int(env, "IMAP_TIMEOUT", 30)),
+    )
+
+    token = read_secret_file(_get(env, "AUTH_TOKEN_FILE", "/run/secrets/draftbox_token"), "auth token")
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise ConfigError(f"auth token must be at least {MIN_TOKEN_LENGTH} characters (use: openssl rand -hex 32)")
+
+    from_address = _get(env, "FROM", imap_user)
+    if "\r" in from_address or "\n" in from_address:
+        raise ConfigError("DRAFTBOX_FROM must not contain line breaks")
+
+    own = {normalize_address(a) for a in _list(env, "OWN_ADDRESSES")}
+    own.add(normalize_address(imap_user))
+    from_addr_only = extract_address(from_address)
+    if from_addr_only:
+        own.add(from_addr_only)
+    own.discard("")
+
+    subject_prefix = _get(env, "SUBJECT_PREFIX", "") or ""
+    if re.search(r"[\x00-\x1f\x7f]", subject_prefix):
+        raise ConfigError("DRAFTBOX_SUBJECT_PREFIX must not contain control characters")
+    if subject_prefix and not subject_prefix.endswith(" "):
+        subject_prefix += " "
+
+    return Settings(
+        imap=imap,
+        auth_token=token,
+        listen_host=_get(env, "LISTEN_HOST", "127.0.0.1"),
+        listen_port=_int(env, "LISTEN_PORT", 8765),
+        allowed_hosts=_list(env, "ALLOWED_HOSTS"),
+        readable_mailboxes=_list(env, "READABLE_MAILBOXES", "*"),
+        drafts_mailbox=_get(env, "DRAFTS_MAILBOX"),
+        from_address=from_address,
+        own_addresses=frozenset(own),
+        new_draft_allowlist=AddressAllowlist.parse(_list(env, "NEW_DRAFT_ALLOWLIST")),
+        subject_prefix=subject_prefix,
+        max_body_chars=_int(env, "MAX_BODY_CHARS", 20_000),
+        max_message_chars=_int(env, "MAX_MESSAGE_CHARS", 50_000),
+        max_fetch_bytes=_int(env, "MAX_FETCH_BYTES", 10 * 1024 * 1024),
+        max_results=_int(env, "MAX_RESULTS", 50),
+        max_recipients=_int(env, "MAX_RECIPIENTS", 20),
+        audit_log_file=_get(env, "AUDIT_LOG_FILE"),
+    )
