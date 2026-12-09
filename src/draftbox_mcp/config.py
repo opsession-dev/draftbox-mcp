@@ -51,6 +51,7 @@ class Settings:
     listen_port: int
     allowed_hosts: tuple[str, ...]
     readable_mailboxes: tuple[str, ...]
+    organize_targets: tuple[str, ...]
     drafts_mailbox: str | None
     from_address: str
     own_addresses: frozenset[str]
@@ -165,6 +166,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         own.add(from_addr_only)
     own.discard("")
 
+    organize_targets: tuple[str, ...] = ()
+    if _bool(env, "ALLOW_ORGANIZE", False):
+        organize_targets = _list(env, "ORGANIZE_TARGETS")
+        if not organize_targets:
+            raise ConfigError("DRAFTBOX_ALLOW_ORGANIZE=true requires DRAFTBOX_ORGANIZE_TARGETS (e.g. 'Immobilien/*')")
+        if any(p.strip() in ("*", "**") for p in organize_targets):
+            raise ConfigError("DRAFTBOX_ORGANIZE_TARGETS must not be '*'; name the allowed area explicitly")
+
     subject_prefix = _get(env, "SUBJECT_PREFIX", "") or ""
     if re.search(r"[\x00-\x1f\x7f]", subject_prefix):
         raise ConfigError("DRAFTBOX_SUBJECT_PREFIX must not contain control characters")
@@ -178,6 +187,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         listen_port=_int(env, "LISTEN_PORT", 8765),
         allowed_hosts=_list(env, "ALLOWED_HOSTS"),
         readable_mailboxes=_list(env, "READABLE_MAILBOXES", "*"),
+        organize_targets=organize_targets,
         drafts_mailbox=_get(env, "DRAFTS_MAILBOX"),
         from_address=from_address,
         own_addresses=frozenset(own),

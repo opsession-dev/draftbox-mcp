@@ -3,8 +3,10 @@
 draftbox-mcp is a security boundary. These invariants are non-negotiable:
 
 - Never add a way to send mail (no SMTP, no "send" tool, no sendmail, no HTTP mail APIs).
-- Never add tools that modify, move, flag or delete existing messages or folders.
-  The only write operation is `MailStore.append_draft`.
+- Never add tools that delete messages or folders, rename folders or change flags.
+  Writes are limited to `MailStore.append_draft` and the opt-in organize operations
+  `MailStore.create_mailbox` / `MailStore.move_messages`, which must stay restricted
+  to `DRAFTBOX_ORGANIZE_TARGETS` and must never target INBOX, trash, spam, drafts or sent.
 - Never accept recipients for replies from tool arguments. Recipients of new
   drafts must pass `AddressAllowlist`.
 - Never read secrets from environment variables. Never log message bodies or subjects.

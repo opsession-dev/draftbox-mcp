@@ -70,14 +70,15 @@ def admin(imap_server: dovecot.Dovecot) -> Iterator[IMAPClient]:
     ctx = ssl.create_default_context(cafile=str(imap_server.cafile))
     client = IMAPClient("localhost", port=imap_server.port_ssl, ssl=True, ssl_context=ctx)
     client.login(imap_server.user, imap_server.password)
-    for _flags, _delim, name in client.list_folders():
+    # Children before parents, so nested test folders can be deleted.
+    for flags, _delim, name in sorted(client.list_folders(), key=lambda f: -len(f[2])):
         if name in ("INBOX", "Drafts", "Sent"):
             client.select_folder(name)
             uids = client.search("ALL")
             if uids:
                 client.delete_messages(uids)
                 client.expunge()
-        else:
+        elif not {b"\\NonExistent", b"\\Noselect"} & set(flags):
             client.delete_folder(name)
     yield client
     client.logout()
@@ -113,6 +114,7 @@ def make_store(imap_server: dovecot.Dovecot) -> Callable[[Settings], MailStore]:
             drafts_mailbox=settings.drafts_mailbox,
             max_fetch_bytes=settings.max_fetch_bytes,
             max_results=settings.max_results,
+            organize_patterns=settings.organize_targets,
             ssl_context=ssl.create_default_context(cafile=str(imap_server.cafile)),
         )
 

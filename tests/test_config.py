@@ -84,6 +84,22 @@ def test_marker_header_flag_invalid(base_env):
         load_settings({**base_env, "DRAFTBOX_MARKER_HEADER": "maybe"})
 
 
+def test_organize_config(base_env):
+    assert load_settings(base_env).organize_targets == ()
+    # targets alone do nothing without the explicit opt-in
+    assert load_settings({**base_env, "DRAFTBOX_ORGANIZE_TARGETS": "Immobilien/*"}).organize_targets == ()
+    s = load_settings(
+        {**base_env, "DRAFTBOX_ALLOW_ORGANIZE": "true", "DRAFTBOX_ORGANIZE_TARGETS": "Immobilien/*, Archiv/*"}
+    )
+    assert s.organize_targets == ("Immobilien/*", "Archiv/*")
+
+
+@pytest.mark.parametrize("targets", ["", "*", "Immobilien/*,*"])
+def test_organize_config_rejected(base_env, targets):
+    with pytest.raises(ConfigError):
+        load_settings({**base_env, "DRAFTBOX_ALLOW_ORGANIZE": "true", "DRAFTBOX_ORGANIZE_TARGETS": targets})
+
+
 def test_from_with_newline_refused(base_env):
     with pytest.raises(ConfigError):
         load_settings({**base_env, "DRAFTBOX_FROM": "a@b.de\nBcc: x@y.de"})
