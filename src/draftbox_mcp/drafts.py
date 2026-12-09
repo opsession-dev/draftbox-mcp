@@ -13,7 +13,6 @@ from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime, localtime, make_msgid
 
-from . import __version__
 from .addresses import (
     AddressAllowlist,
     AddressError,
@@ -45,6 +44,7 @@ class DraftPolicy:
     max_body_chars: int
     max_recipients: int
     allowlist: AddressAllowlist
+    marker_header: bool = True
 
 
 @dataclass
@@ -91,8 +91,10 @@ def _base_message(pol: DraftPolicy, to: list[str], cc: list[str], subject: str, 
     msg["Date"] = format_datetime(localtime())
     domain = (extract_address(pol.from_address) or "draftbox.invalid").rpartition("@")[2]
     msg["Message-ID"] = make_msgid(domain=domain)
-    msg[DRAFT_MARKER_HEADER] = DRAFT_MARKER_VALUE
-    msg["X-Draftbox-Version"] = __version__
+    if pol.marker_header:
+        # Lets the user (and filters) recognise AI drafts. Deliberately no version
+        # or other details, since mail clients may keep the header when sending.
+        msg[DRAFT_MARKER_HEADER] = DRAFT_MARKER_VALUE
     msg.set_content(body, charset="utf-8")
     return msg
 

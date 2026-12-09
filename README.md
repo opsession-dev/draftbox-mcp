@@ -37,12 +37,16 @@ draftbox enforces the rules in code and infrastructure:
 
 - **Manipulated draft content.** An injected mail can still influence the *text* the
   agent writes. **Always read a draft and check its recipients before you send it.**
-  Drafts carry the header `X-Draftbox: ai-generated-draft`, plus an optional subject prefix.
+  Drafts carry the header `X-Draftbox: ai-generated-draft` (can be turned off), plus an optional subject prefix.
 - **Exfiltration through other tools.** If your agent can also fetch URLs or run
   shell commands with internet access, it could leak mail content that way. Restrict
   the agent's network egress (see [Hardening](#hardening)).
 - **Reading.** The agent can read every mailbox matched by
   `DRAFTBOX_READABLE_MAILBOXES`. Limit this to what it needs.
+- **Other tools that can send.** If the same agent also has a mail connector that
+  *can* send (Gmail, Outlook, a Slack or messaging integration, ...), an injected mail
+  can try to use that one instead. draftbox can't prevent this. Don't give your mail
+  agent any other sending capability.
 
 ## Tools
 
@@ -63,21 +67,33 @@ git clone https://github.com/opsession-dev/draftbox-mcp && cd draftbox-mcp/deplo
 mkdir -p secrets && chmod 700 secrets
 printf '%s' 'your-imap-password' > secrets/imap_password
 openssl rand -hex 32 > secrets/draftbox_token
-sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*
+sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*   # Linux; macOS: see below
 # edit docker-compose.yml: IMAP host, user, From address
 docker compose up -d --build   # or use the published image
 curl http://127.0.0.1:8765/healthz   # -> ok
 ```
 
-> Until the first release is tagged, there's no published image yet. Uncomment
-> `build: ..` in `docker-compose.yml` and comment out `image:`.
+> **macOS (Docker Desktop):** Docker Desktop reads bind mounts as your own macOS
+> user, so the `chown 10001` step above makes the secrets unreadable
+> (`invalid mount config ... permission denied`). On macOS, keep the files owned by
+> you: `chmod 700 secrets && chmod 644 secrets/*`. The `700` on the folder keeps
+> other local users out.
+>
+> **`denied` when pulling:** the image is public. Stale `ghcr.io` credentials make
+> the pull fail, so run `docker logout ghcr.io` and try again.
+
+Start the agent **outside** the directory that holds `secrets/`, otherwise it can
+simply read the IMAP password.
 
 ### Connect Claude Code
 
 ```bash
-claude mcp add --transport http draftbox http://127.0.0.1:8765/mcp \
+claude mcp add --scope user --transport http draftbox http://127.0.0.1:8765/mcp \
   --header "Authorization: Bearer $(sudo cat secrets/draftbox_token)"
 ```
+
+`--scope user` makes the server available in every directory, so you don't have
+to start Claude Code next to the secrets.
 
 ### Connect other agents (e.g. Hermes)
 
@@ -111,6 +127,7 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_OWN_ADDRESSES` | *(empty)* | Extra own addresses or aliases, excluded from `reply_all` |
 | `DRAFTBOX_NEW_DRAFT_ALLOWLIST` | *(empty → `create_draft` disabled)* | Addresses and domains, e.g. `bob@example.org,@partner.example` |
 | `DRAFTBOX_SUBJECT_PREFIX` | *(empty)* | e.g. `[KI]`, added to every draft subject |
+| `DRAFTBOX_MARKER_HEADER` | `true` | Adds `X-Draftbox: ai-generated-draft` to drafts. Many mail clients keep custom headers when you send a draft, so recipients may see it. Set to `false` to omit it. |
 | `DRAFTBOX_MAX_BODY_CHARS` | `20000` | Maximum length of the agent's draft text |
 | `DRAFTBOX_MAX_MESSAGE_CHARS` | `50000` | Body length returned by `read_message` |
 | `DRAFTBOX_MAX_FETCH_BYTES` | `10485760` | Larger messages are fetched partially |

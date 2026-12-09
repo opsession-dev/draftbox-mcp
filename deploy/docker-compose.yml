@@ -5,6 +5,7 @@
 #   printf '%s' 'your-imap-password' > secrets/imap_password
 #   openssl rand -hex 32 > secrets/draftbox_token
 #   sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*
+#   (macOS / Docker Desktop instead: chmod 700 secrets && chmod 644 secrets/*)
 #
 # (Compose bind-mounts file secrets with their host owner/mode; the container
 #  runs as uid 10001, so the files must be readable by that uid.)
@@ -24,6 +25,7 @@ services:
       # DRAFTBOX_DRAFTS_MAILBOX: "Entwürfe"
       # DRAFTBOX_NEW_DRAFT_ALLOWLIST: "colleague@example.com,@your-company.example"
       # DRAFTBOX_SUBJECT_PREFIX: "[KI]"
+      # DRAFTBOX_MARKER_HEADER: "false"   # omit the X-Draftbox header in drafts
       DRAFTBOX_ALLOWED_HOSTS: "127.0.0.1:8765,localhost:8765,draftbox:8765"
     secrets:
       - imap_password

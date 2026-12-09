@@ -59,6 +59,7 @@ def _draft_policy(settings: Settings) -> DraftPolicy:
         from_address=settings.from_address,
         own_addresses=settings.own_addresses,
         subject_prefix=settings.subject_prefix,
+        marker_header=settings.marker_header,
         max_body_chars=settings.max_body_chars,
         max_recipients=settings.max_recipients,
         allowlist=settings.new_draft_allowlist,

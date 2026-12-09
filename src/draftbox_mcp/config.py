@@ -56,6 +56,7 @@ class Settings:
     own_addresses: frozenset[str]
     new_draft_allowlist: AddressAllowlist
     subject_prefix: str
+    marker_header: bool
     max_body_chars: int
     max_message_chars: int
     max_fetch_bytes: int
@@ -90,6 +91,18 @@ def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 1) -> i
     if value < minimum:
         raise ConfigError(f"{ENV_PREFIX}{name} must be >= {minimum}")
     return value
+
+
+def _bool(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = _get(env, name)
+    if raw is None:
+        return default
+    value = raw.lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{ENV_PREFIX}{name} must be true or false, got {raw!r}")
 
 
 def _list(env: Mapping[str, str], name: str, default: str = "") -> tuple[str, ...]:
@@ -170,6 +183,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         own_addresses=frozenset(own),
         new_draft_allowlist=AddressAllowlist.parse(_list(env, "NEW_DRAFT_ALLOWLIST")),
         subject_prefix=subject_prefix,
+        marker_header=_bool(env, "MARKER_HEADER", True),
         max_body_chars=_int(env, "MAX_BODY_CHARS", 20_000),
         max_message_chars=_int(env, "MAX_MESSAGE_CHARS", 50_000),
         max_fetch_bytes=_int(env, "MAX_FETCH_BYTES", 10 * 1024 * 1024),
