@@ -124,6 +124,15 @@ def test_new_draft_rejections(to):
         build_new(to, [], "s", "b", policy())
 
 
+def test_marker_header_optional_and_no_version_header():
+    on = build_new(["bob@example.org"], [], "s", "b", policy())
+    off = build_new(["bob@example.org"], [], "s", "b", policy(marker_header=False))
+    assert on.message["X-Draftbox"] == "ai-generated-draft"
+    assert off.message["X-Draftbox"] is None
+    for d in (on, off):
+        assert b"X-Draftbox-Version" not in d.to_bytes()
+
+
 def test_new_draft_disabled_without_allowlist():
     with pytest.raises(DraftError, match="disabled"):
         build_new(["bob@example.org"], [], "s", "b", policy(allowlist=AddressAllowlist()))

@@ -71,6 +71,19 @@ def test_lists_and_prefix(base_env):
     assert {"alias@example.com", "max@example.com", "me@example.com"} <= s.own_addresses
 
 
+@pytest.mark.parametrize(("raw", "expected"), [(None, True), ("false", False), ("0", False), ("TRUE", True)])
+def test_marker_header_flag(base_env, raw, expected):
+    env = dict(base_env)
+    if raw is not None:
+        env["DRAFTBOX_MARKER_HEADER"] = raw
+    assert load_settings(env).marker_header is expected
+
+
+def test_marker_header_flag_invalid(base_env):
+    with pytest.raises(ConfigError, match="true or false"):
+        load_settings({**base_env, "DRAFTBOX_MARKER_HEADER": "maybe"})
+
+
 def test_from_with_newline_refused(base_env):
     with pytest.raises(ConfigError):
         load_settings({**base_env, "DRAFTBOX_FROM": "a@b.de\nBcc: x@y.de"})
