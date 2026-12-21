@@ -56,7 +56,8 @@ draftbox enforces the rules in code and infrastructure:
 |---|---|
 | `list_mailboxes` | Lists the folders the agent may read. |
 | `list_messages` | Lists or searches messages. Optional `uid_min`/`uid_max` (inclusive) and `order` (`newest`/`oldest`) support paging: for the next older page pass `uid_max` = smallest UID of the current page minus 1; to walk forward with `order=oldest` pass `uid_min` = largest UID of the current page plus 1; to poll for new mail pass `uid_min` = the previous `UIDNEXT`. A message that arrives during a call can show up in two polls, so de-duplicate by (`UIDVALIDITY`, UID). `limit` is capped at `DRAFTBOX_MAX_RESULTS`; compare the returned count with the total in the first line. A second text line reports `UIDVALIDITY` and `UIDNEXT` (`unknown` if the server omits them); if `UIDVALIDITY` changes, previously stored UIDs are void. Filters: `unread_only`, `since`, `before`, `from_contains`, `subject_contains`, `text_contains`. |
-| `read_message` | Reads one message: headers, text body (HTML converted to text) and attachment names and sizes. |
+| `read_message` | Reads one message: headers, text body (HTML converted to text) and attachment names and sizes. With `include_links: true` it also returns the HTTP(S) link targets of HTML parts (never opened); `links_complete` is false if the message was cut at `DRAFTBOX_MAX_FETCH_BYTES`. |
+| `read_attachment` | Opt-in (`DRAFTBOX_ALLOW_ATTACHMENTS`). Returns one PDF, PNG, JPEG, GIF or WebP attachment (index from `read_message`) as base64, up to `DRAFTBOX_MAX_ATTACHMENT_BYTES`. Fails instead of returning a partial file if the message exceeds the fetch limit. |
 | `create_reply_draft` | Saves a reply as a draft. Parameters: `uid`, `body`, `mailbox`, `reply_all`, `quote_original`. Takes no recipient parameters. |
 | `create_draft` | Only present when an allowlist is configured. Saves a new mail as a draft to allowlisted recipients. |
 | `create_mailbox` | Opt-in (`DRAFTBOX_ALLOW_ORGANIZE`). Creates a folder inside the allowed organize area. |
@@ -70,7 +71,7 @@ There's no send, delete, rename or flag tool, and there won't be one.
 **and** a JSON copy (`structuredContent`, schema in each tool's `outputSchema`).
 Every object has `schema_version: 1` and `untrusted: true`. `list_messages` adds
 `uidvalidity`, `uidnext` (or `null` if the server doesn't report them), `total`
-and per message `uid`, `date_iso`, `from_addr`, `from_name`, `to`, `subject`,
+and per message `uid`, `date_iso` (ISO 8601, without offset for `-0000` dates, `null` if unparsable), `from_addr`, `from_name`, `to`, `subject`,
 `seen` and `size`. `read_message` adds `headers`, `body`, `body_source`,
 `truncated`, `hidden_content_removed` and `attachments`.
 
@@ -146,7 +147,7 @@ The file name is `<client>.<scope>`. The client name (lowercase letters, digits,
 
 | Scope | Tools |
 |---|---|
-| `read` | `list_mailboxes`, `list_messages`, `read_message` |
+| `read` | `list_mailboxes`, `list_messages`, `read_message`, `read_attachment` |
 | `draft` | `read` plus `create_reply_draft`, `create_draft` |
 | `organize` | `read` plus `create_mailbox`, `move_messages` |
 | `all` | every tool the server has enabled |
@@ -194,6 +195,8 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_MAX_FETCH_BYTES` | `10485760` | Larger messages are fetched partially |
 | `DRAFTBOX_MAX_RESULTS` | `50` | Upper bound for `list_messages` |
 | `DRAFTBOX_MAX_RECIPIENTS` | `20` | Per draft |
+| `DRAFTBOX_ALLOW_ATTACHMENTS` | `false` | Enables `read_attachment` |
+| `DRAFTBOX_MAX_ATTACHMENT_BYTES` | `2097152` | Largest attachment `read_attachment` returns (2 MiB). Keep it below `DRAFTBOX_MAX_FETCH_BYTES`. |
 | `DRAFTBOX_AUDIT_LOG_FILE` | *(stderr only)* | Additional JSON-lines audit file |
 
 Run `draftbox-mcp --check-config` to validate a configuration without starting the server.

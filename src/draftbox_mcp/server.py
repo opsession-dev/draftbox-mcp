@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -20,7 +22,14 @@ from . import __version__
 from .audit import AuditLog
 from .auth import BearerAuthMiddleware
 from .config import Settings
-from .content import extract_readable, fence_untrusted, render_message, strip_invisible
+from .content import (
+    extract_attachment,
+    extract_links,
+    extract_readable,
+    fence_untrusted,
+    render_message,
+    strip_invisible,
+)
 from .drafts import DraftError, DraftPolicy, build_new, build_reply
 from .imap import MailStore, MailStoreError, SearchFilter
 from .tokens import TOOL_SCOPES, Client, TokenRegistry, current_client
@@ -90,6 +99,8 @@ class ReadMessageOutput(BaseModel):
     truncated: bool
     hidden_content_removed: bool
     attachments: list[AttachmentRecord]
+    links: list[str] = []
+    links_complete: bool = True
 
 
 def _result(text: str, data: BaseModel) -> CallToolResult:
@@ -212,7 +223,7 @@ def create_server(
         # Mailbox names can be created by others (shared folders), so fence them too.
         return _result(fence_untrusted("\n".join(lines)), data)
 
-    @server.tool(annotations=READ_ONLY)
+    @server.tool(annotations=READ_ONLY, structured_output=True)
     async def list_messages(
         mailbox: Annotated[str, Field(description="Mailbox name as returned by list_mailboxes")] = "INBOX",
         limit: Annotated[int, Field(ge=1, le=200, description="Maximum number of messages to return")] = 20,
@@ -288,6 +299,9 @@ def create_server(
     async def read_message(
         uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
         mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
+        include_links: Annotated[
+            bool, Field(description="Also return the HTTP(S) link targets of HTML parts (not opened)")
+        ] = False,
     ) -> ReadMessageOutput:
         """Read one message (headers, text body, attachment names). Does not mark it as read."""
 
@@ -298,20 +312,64 @@ def create_server(
                 uid=uid,
                 mailbox=mailbox,
                 headers={k: _clean(v) for k, v in parsed.headers.items()},
-                body=parsed.body,  # already stripped of invisible characters by extract_readable
+                body=_clean(parsed.body),
                 body_source=parsed.body_source,
                 truncated=parsed.truncated or fetch_truncated,
                 hidden_content_removed=parsed.hidden_content_removed,
                 attachments=[
-                    AttachmentRecord(index=i, filename=_clean(a.filename), content_type=a.content_type, size=a.size)
+                    AttachmentRecord(
+                        index=i, filename=_clean(a.filename), content_type=_clean(a.content_type), size=a.size
+                    )
                     for i, a in enumerate(parsed.attachments, 1)
                 ],
             )
-            return render_message(uid, mailbox, parsed, fetch_truncated), data
+            text = render_message(uid, mailbox, parsed, fetch_truncated)
+            if include_links:
+                data.links, complete = extract_links(raw)
+                data.links_complete = complete and not fetch_truncated
+                if data.links:
+                    text += "\n\nHTTP(S) link targets (untrusted; not opened):\n" + "\n".join(data.links)
+                if not data.links_complete:
+                    text += "\n(Link list incomplete: message cut at the fetch limit, unparsable, or too many links.)"
+            return text, data
 
         rendered, data = await run("read_message", work, mailbox=mailbox, uid=uid)
         ok("read_message", mailbox=mailbox, uid=uid)
         return _result(fence_untrusted(rendered), data)
+
+    if settings.allow_attachments:
+
+        @server.tool(annotations=READ_ONLY)
+        async def read_attachment(
+            uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
+            index: Annotated[int, Field(ge=1, description="1-based attachment index from read_message")],
+            mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
+        ) -> str:
+            """Return one PDF or image attachment as base64 (opt-in). Its content is untrusted."""
+
+            def work() -> tuple[str, str, bytes]:
+                raw, truncated = store.fetch_raw(mailbox, uid)
+                if truncated:
+                    raise ToolError("message exceeds the fetch limit (DRAFTBOX_MAX_FETCH_BYTES); attachment incomplete")
+                try:
+                    return extract_attachment(raw, index, settings.max_attachment_bytes)
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
+
+            filename, content_type, payload = await run("read_attachment", work, mailbox=mailbox, uid=uid, index=index)
+            ok(
+                "read_attachment",
+                mailbox=mailbox,
+                uid=uid,
+                index=index,
+                filename_sha256=hashlib.sha256(filename.encode()).hexdigest(),
+                size=len(payload),
+            )
+            encoded = base64.b64encode(payload).decode("ascii")
+            return (
+                f"Attachment {index}: {fence_untrusted(filename)}\nContent-Type: {content_type}\n"
+                f"Size: {len(payload)}\nBase64 (untrusted content): {encoded}"
+            )
 
     @server.tool(annotations=WRITES_DRAFT)
     async def create_reply_draft(
