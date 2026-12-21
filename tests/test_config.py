@@ -7,11 +7,11 @@ from draftbox_mcp.config import ConfigError, load_settings
 def test_minimal_config(base_env):
     s = load_settings(base_env)
     assert s.imap.password == "secret-password"  # trailing newline stripped
-    assert s.auth_token == TOKEN
+    assert s.tokens.lookup(f"Bearer {TOKEN}").name == "default"
     assert s.imap.port == 993 and s.imap.security == "ssl"
     assert s.listen_host == "127.0.0.1"
     assert s.readable_mailboxes == ("INBOX",)
-    assert s.allowed_hosts == ("127.0.0.1:8765", "localhost:8765")
+    assert s.allowed_hosts == ("127.0.0.1:8765", "localhost:8765", "[::1]:8765")
     assert "me@example.com" in s.own_addresses
     assert not s.new_draft_allowlist.enabled
     assert s.reply_to_policy == "warn"

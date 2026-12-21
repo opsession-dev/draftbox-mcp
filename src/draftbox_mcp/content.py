@@ -140,6 +140,76 @@ class ParsedMessage:
     truncated: bool = False
 
 
+# Only formats that are not executed or rendered as markup. No SVG (XML with scripts).
+ATTACHMENT_TYPES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"})
+
+
+MAX_LINKS = 200
+
+
+def extract_links(raw: bytes) -> tuple[list[str], bool]:
+    """Extract unique HTTP(S) hrefs from HTML parts without following them.
+
+    Returns the links and whether the list is complete (false after a parse
+    error or when more than ``MAX_LINKS`` distinct links were found).
+    """
+
+    class LinkParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.links: list[str] = []
+            self.capped = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag.lower() != "a":
+                return
+            href = strip_invisible(next((value for key, value in attrs if key.lower() == "href" and value), ""))
+            # Like a browser (WHATWG URL): trim C0 controls and spaces at the ends,
+            # drop tabs and newlines anywhere, keep interior spaces.
+            href = re.sub(
+                r"[\t\n\r]",
+                "",
+                href.strip(
+                    "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f"
+                    "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f \t\n\r"
+                ),
+            )
+            href = re.sub(r"[\x00-\x1f\x7f]", "", href)
+            if not href.lower().startswith(("http://", "https://")) or len(href) > 2048 or href in self.links:
+                return
+            if len(self.links) >= MAX_LINKS:
+                self.capped = True
+                return
+            self.links.append(href)
+
+    parser = LinkParser()
+    try:
+        msg = parse_message(raw)
+        for part in msg.walk():
+            if part.get_content_type() == "text/html":
+                parser.feed(_part_text(part))
+    except Exception:
+        return parser.links, False
+    return parser.links, not parser.capped
+
+
+def extract_attachment(raw: bytes, index: int, max_bytes: int) -> tuple[str, str, bytes]:
+    """Return one bounded PDF or raster image attachment by 1-based position."""
+    msg = parse_message(raw)
+    attachments = list(msg.iter_attachments())
+    if index < 1 or index > len(attachments):
+        raise ValueError("attachment index not found")
+    part = attachments[index - 1]
+    content_type = part.get_content_type().lower()
+    if content_type not in ATTACHMENT_TYPES:
+        raise ValueError("attachment type is not allowed (only PDF, PNG, JPEG, GIF, WebP)")
+    payload = part.get_payload(decode=True) or b""
+    if len(payload) > max_bytes:
+        raise ValueError("attachment exceeds configured size limit")
+    filename = re.sub(r"[\x00-\x1f\x7f]", "", strip_invisible(part.get_filename() or "(unnamed)"))[:255]
+    return filename, content_type, payload
+
+
 def parse_message(raw: bytes) -> EmailMessage:
     return BytesParser(policy=policy.default).parsebytes(raw)  # type: ignore[return-value]
 

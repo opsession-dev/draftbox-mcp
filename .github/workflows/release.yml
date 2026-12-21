@@ -45,6 +45,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write  # keyless cosign signing; without it the image is pushed but unsigned
     steps:
       - uses: actions/checkout@v7
         with:

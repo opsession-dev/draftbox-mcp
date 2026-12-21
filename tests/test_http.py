@@ -52,7 +52,7 @@ class _Server:
 def http_app(base_env):
     from draftbox_mcp.config import load_settings
 
-    settings = load_settings(base_env)
+    settings = load_settings({**base_env, "DRAFTBOX_ALLOWED_HOSTS": "127.0.0.1:*"})
     server = create_server(settings, audit=AuditLog(stream=io.StringIO()))
     with _Server(create_app(settings, server)) as url:
         yield url
