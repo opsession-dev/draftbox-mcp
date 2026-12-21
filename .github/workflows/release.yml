@@ -8,7 +8,39 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install "ruff>=0.6"
+      - run: ruff check . && ruff format --check .
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q dovecot-imapd
+      - run: sudo systemctl stop dovecot || true
+      - run: pip install -e ".[dev]" && pytest -v
+        env:
+          DRAFTBOX_REQUIRE_INTEGRATION: "1"
+
   image:
+    needs: [lint, test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,8 +62,9 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v7
+            type=raw,value=latest,enable=${{ !contains(github.ref, '-') }}
+      - id: build
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -40,3 +73,9 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: true
           sbom: true
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3.10.0
+      - name: Sign image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes ghcr.io/${{ github.repository }}@${DIGEST}

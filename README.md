@@ -128,8 +128,8 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_AUTH_TOKEN_FILE` | `/run/secrets/draftbox_token` | Bearer token, at least 32 characters (`openssl rand -hex 32`) |
 | `DRAFTBOX_LISTEN_HOST` | `127.0.0.1` (`0.0.0.0` in the image) | |
 | `DRAFTBOX_LISTEN_PORT` | `8765` | |
-| `DRAFTBOX_ALLOWED_HOSTS` | *(empty)* | Accepted `Host` headers, e.g. `127.0.0.1:8765,draftbox:8765`. Enables DNS-rebinding protection. |
-| `DRAFTBOX_READABLE_MAILBOXES` | `*` | Comma-separated glob patterns, e.g. `INBOX,Archiv/*` |
+| `DRAFTBOX_ALLOWED_HOSTS` | `127.0.0.1:<port>,localhost:<port>` | Accepted `Host` headers; remote deployments must explicitly include trusted client hostnames. |
+| `DRAFTBOX_READABLE_MAILBOXES` | `INBOX` | Comma-separated glob patterns, e.g. `INBOX,Archiv/*` |
 | `DRAFTBOX_ALLOW_ORGANIZE` | `false` | Enables `create_mailbox` and `move_messages` |
 | `DRAFTBOX_ORGANIZE_TARGETS` | *(required if organizing)* | Glob patterns of folders the agent may create and move into, e.g. `Immobilien/*`. Use the mailbox names exactly as `list_mailboxes` shows them (some servers use `.` instead of `/` as separator). Targets must also be readable. |
 | `DRAFTBOX_DRAFTS_MAILBOX` | auto | Drafts folder. Auto-detected via `\Drafts`, with fallbacks such as `Entwürfe`. |
@@ -143,6 +143,7 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_MAX_FETCH_BYTES` | `10485760` | Larger messages are fetched partially |
 | `DRAFTBOX_MAX_RESULTS` | `50` | Upper bound for `list_messages` |
 | `DRAFTBOX_MAX_RECIPIENTS` | `20` | Per draft |
+| `DRAFTBOX_REPLY_TO_POLICY` | `warn` | `warn` (use Reply-To with mismatch warning), `reply-to`, or `from-only` |
 | `DRAFTBOX_AUDIT_LOG_FILE` | *(stderr only)* | Additional JSON-lines audit file |
 
 Run `draftbox-mcp --check-config` to validate a configuration without starting the server.
@@ -165,6 +166,10 @@ close the remaining paths:
 
 stdio transport isn't offered on purpose. With stdio, the agent itself would start the
 server process and could read its credentials.
+
+Release images are keylessly signed. Verify an image with `cosign verify` using issuer
+`https://token.actions.githubusercontent.com` and the GitHub Actions workflow identity
+for this repository.
 
 ## Development
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import date
+from email.utils import parseaddr
 from typing import Annotated, Any, TypeVar
 
 import anyio
@@ -184,12 +185,25 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
         with reply_all also To/Cc). You cannot choose or add recipients.
         """
 
-        def work() -> tuple[str, Any]:
+        def work() -> tuple[str, Any, bool]:
             raw, _ = store.fetch_raw(mailbox, uid)
-            draft = build_reply(raw, body, policy, reply_all=reply_all, quote_original=quote_original)
-            return store.append_draft(draft.to_bytes()), draft
+            original = extract_readable(raw, settings.max_message_chars)
+            from_domain = parseaddr(original.headers.get("From", ""))[1].rsplit("@", 1)[-1].lower()
+            reply_to_domain = parseaddr(original.headers.get("Reply-To", ""))[1].rsplit("@", 1)[-1].lower()
+            differs = bool(from_domain and reply_to_domain and from_domain != reply_to_domain)
+            draft = build_reply(
+                raw,
+                body,
+                policy,
+                reply_all=reply_all,
+                quote_original=quote_original,
+                reply_to_policy=settings.reply_to_policy,
+            )
+            return store.append_draft(draft.to_bytes()), draft, differs
 
-        drafts_box, draft = await run("create_reply_draft", work, mailbox=mailbox, uid=uid, reply_all=reply_all)
+        drafts_box, draft, reply_to_differs = await run(
+            "create_reply_draft", work, mailbox=mailbox, uid=uid, reply_all=reply_all
+        )
         ok(
             "create_reply_draft",
             mailbox=mailbox,
@@ -199,7 +213,7 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
             cc=draft.cc,
             message_id=draft.message["Message-ID"],
         )
-        return _draft_summary(drafts_box, draft)
+        return _draft_summary(drafts_box, draft, reply_to_differs if settings.reply_to_policy == "warn" else False)
 
     if settings.new_draft_allowlist.enabled:
 
@@ -308,13 +322,15 @@ def _reject_unknown_arguments(server: MCPServer, audit: AuditLog) -> Callable[..
     return middleware
 
 
-def _draft_summary(drafts_box: str, draft: Any) -> str:
+def _draft_summary(drafts_box: str, draft: Any, reply_to_differs: bool = False) -> str:
     lines = [
         f"Draft saved to {drafts_box!r}. It has NOT been sent; the user reviews and sends it.",
         f"To: {', '.join(draft.to)}",
     ]
     if draft.cc:
         lines.append(f"Cc: {', '.join(draft.cc)}")
+    if reply_to_differs:
+        lines.append("Warning: Reply-To is on a different domain from From. Check recipients carefully before sending.")
     # A reply subject is derived from the (untrusted) original subject.
     return "\n".join(lines) + "\n" + fence_untrusted(f"Subject: {draft.message['Subject']}")
 

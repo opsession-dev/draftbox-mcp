@@ -10,9 +10,17 @@ def test_minimal_config(base_env):
     assert s.auth_token == TOKEN
     assert s.imap.port == 993 and s.imap.security == "ssl"
     assert s.listen_host == "127.0.0.1"
-    assert s.readable_mailboxes == ("*",)
+    assert s.readable_mailboxes == ("INBOX",)
+    assert s.allowed_hosts == ("127.0.0.1:8765", "localhost:8765")
     assert "me@example.com" in s.own_addresses
     assert not s.new_draft_allowlist.enabled
+    assert s.reply_to_policy == "warn"
+
+
+def test_reply_to_policy_config(base_env):
+    assert load_settings({**base_env, "DRAFTBOX_REPLY_TO_POLICY": "from-only"}).reply_to_policy == "from-only"
+    with pytest.raises(ConfigError, match="REPLY_TO_POLICY"):
+        load_settings({**base_env, "DRAFTBOX_REPLY_TO_POLICY": "unknown"})
 
 
 def test_secrets_not_in_repr(base_env):

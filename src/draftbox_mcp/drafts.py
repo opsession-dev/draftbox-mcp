@@ -119,6 +119,7 @@ def build_reply(
     *,
     reply_all: bool = False,
     quote_original: bool = True,
+    reply_to_policy: str = "reply-to",
 ) -> BuiltDraft:
     """Build a reply draft whose recipients come only from the original message."""
     body = clean_body(body, pol.max_body_chars)
@@ -133,7 +134,7 @@ def build_reply(
         return str(value) if value is not None else None
 
     own = pol.own_addresses
-    reply_to = addresses_from_headers([hdr("Reply-To")])
+    reply_to = addresses_from_headers([hdr("Reply-To")]) if reply_to_policy != "from-only" else []
     sender = addresses_from_headers([hdr("From")])
     to = reply_to or sender
     orig_to = addresses_from_headers([hdr("To")])

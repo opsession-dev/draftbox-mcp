@@ -32,6 +32,11 @@ def test_reply_prefers_reply_to():
     assert d.to == ["list@example.org"]
 
 
+def test_from_only_reply_policy_ignores_reply_to():
+    d = build_reply(make_mail(reply_to="list@example.org"), "hi", policy(), reply_to_policy="from-only")
+    assert d.to == ["alice@example.org"]
+
+
 def test_reply_all_excludes_own_and_duplicates():
     raw = make_mail(
         sender="alice@example.org",
