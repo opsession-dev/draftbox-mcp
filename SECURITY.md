@@ -7,9 +7,17 @@ report anything that lets an agent (or the content of an e-mail) do one of these
 - obtain the IMAP credentials,
 - add, change or hide draft recipients beyond what is documented,
 - modify message bodies or recipients, delete existing messages or folders, or move messages outside the configured organize area,
-- bypass the bearer-token authentication.
+- bypass the bearer-token authentication,
+- use a tool outside its token's scope (for example, a `read` token that writes a draft or moves mail).
 
-Opt-in allowlisted keyword changes are documented behavior. System flags and
+Note: `read_attachment` (opt-in) returns attachment bytes as base64. Only the
+filename is fenced; PDFs and images can carry injected instructions too.
+
+Note: the structured copy of read results (`structuredContent`) is marked
+`untrusted: true` but is not wrapped in the untrusted-content fence. Clients must
+handle it as third-party input.
+
+Opt-in allowlisted keyword changes are documented behavior. They are limited to readable mailboxes that are neither named nor marked (special-use) as trash, junk, drafts, sent, all or flagged. System flags and
 unlisted keywords must remain unavailable.
 
 **Do not open a public issue.** Use GitHub's

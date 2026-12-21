@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .addresses import AddressAllowlist, extract_address, normalize_address
+from .tokens import LEGACY_CLIENT, SCOPES, Client, TokenConfigError, TokenRegistry, check_token, load_tokens_dir
 
 ENV_PREFIX = "DRAFTBOX_"
 
@@ -47,7 +48,7 @@ class ImapSettings:
 @dataclass(frozen=True)
 class Settings:
     imap: ImapSettings
-    auth_token: str = field(repr=False)
+    tokens: TokenRegistry
     listen_host: str
     listen_port: int
     allowed_hosts: tuple[str, ...]
@@ -65,6 +66,8 @@ class Settings:
     max_fetch_bytes: int
     max_results: int
     max_recipients: int
+    allow_attachments: bool
+    max_attachment_bytes: int
     audit_log_file: str | None
 
 
@@ -128,6 +131,27 @@ def read_secret_file(path: str, what: str) -> str:
     return value
 
 
+def _load_tokens(env: Mapping[str, str]) -> TokenRegistry:
+    """Bearer tokens: one per client from DRAFTBOX_TOKENS_DIR, plus the legacy single token.
+
+    Without DRAFTBOX_TOKENS_DIR the single token file is required (as before) and
+    grants all scopes. With it, the single token file is only used when
+    DRAFTBOX_AUTH_TOKEN_FILE is set explicitly.
+    """
+    entries: list[tuple[str, Client]] = []
+    tokens_dir = _get(env, "TOKENS_DIR")
+    legacy_file = _get(env, "AUTH_TOKEN_FILE")
+    try:
+        if tokens_dir is None or legacy_file is not None:
+            token = read_secret_file(legacy_file or "/run/secrets/draftbox_token", "auth token")
+            entries.append((check_token(token, "auth token", MIN_TOKEN_LENGTH), Client(LEGACY_CLIENT, SCOPES["all"])))
+        if tokens_dir is not None:
+            entries += load_tokens_dir(tokens_dir, MIN_TOKEN_LENGTH)
+        return TokenRegistry(entries)
+    except TokenConfigError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if env is None else env
 
@@ -153,9 +177,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         timeout=float(_int(env, "IMAP_TIMEOUT", 30)),
     )
 
-    token = read_secret_file(_get(env, "AUTH_TOKEN_FILE", "/run/secrets/draftbox_token"), "auth token")
-    if len(token) < MIN_TOKEN_LENGTH:
-        raise ConfigError(f"auth token must be at least {MIN_TOKEN_LENGTH} characters (use: openssl rand -hex 32)")
+    tokens = _load_tokens(env)
 
     from_address = _get(env, "FROM", imap_user)
     if "\r" in from_address or "\n" in from_address:
@@ -194,7 +216,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 
     return Settings(
         imap=imap,
-        auth_token=token,
+        tokens=tokens,
         listen_host=_get(env, "LISTEN_HOST", "127.0.0.1"),
         listen_port=_int(env, "LISTEN_PORT", 8765),
         allowed_hosts=_list(env, "ALLOWED_HOSTS"),
@@ -212,5 +234,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         max_fetch_bytes=_int(env, "MAX_FETCH_BYTES", 10 * 1024 * 1024),
         max_results=_int(env, "MAX_RESULTS", 50),
         max_recipients=_int(env, "MAX_RECIPIENTS", 20),
+        allow_attachments=_bool(env, "ALLOW_ATTACHMENTS", False),
+        max_attachment_bytes=_int(env, "MAX_ATTACHMENT_BYTES", 2 * 1024 * 1024),
         audit_log_file=_get(env, "AUDIT_LOG_FILE"),
     )

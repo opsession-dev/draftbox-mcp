@@ -7,9 +7,13 @@ from draftbox_mcp.imap import MailStore, MailStoreError
 
 
 class FakeClient:
-    def __init__(self, permanent=(b"\\*",)):
+    def __init__(self, permanent=(b"\\*",), special=()):
         self.permanent = permanent
+        self.special = special
         self.writes = []
+
+    def list_folders(self, _directory, pattern):
+        return [(self.special, b"/", pattern)]
 
     def select_folder(self, _mailbox, readonly):
         assert readonly is False
@@ -90,3 +94,13 @@ def test_keyword_requires_existing_message():
     store = store_with(FakeClient())
     with pytest.raises(MailStoreError, match="not found"):
         store.set_keyword("INBOX", 99, "processed")
+
+
+@pytest.mark.parametrize("special", [b"\\Trash", b"\\Junk", b"\\Sent", b"\\All", b"\\Flagged"])
+def test_keyword_refuses_special_use_folders_with_other_names(special):
+    client = FakeClient(special=(b"\\HasNoChildren", special))
+    store = store_with(client)
+    store._patterns = ("*",)
+    with pytest.raises(MailStoreError, match="protected"):
+        store.set_keyword("Corbeille", 12, "processed")
+    assert client.writes == []

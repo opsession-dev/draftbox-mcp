@@ -160,3 +160,39 @@ def test_bodies_fetched_with_peek():
             value = node.value.decode() if isinstance(node.value, bytes) else node.value
             if "BODY[" in value.replace("BODY.PEEK[", "") and "RFC822" not in value:
                 assert id(node) in allowed_nodes, f"imap.py:{node.lineno} non-PEEK body fetch {value!r}"
+
+
+def test_attachment_and_link_paths_only_peek():
+    """read_message and read_attachment (issue #13) may only call fetch_raw on the store,
+    and fetch_raw may only fetch with BODY.PEEK (never sets \\Seen)."""
+    server = ast.parse((SRC / "server.py").read_text())
+    for node in ast.walk(server):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in (
+            "read_message",
+            "read_attachment",
+        ):
+            used = {
+                n.func.attr
+                for n in ast.walk(node)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id == "store"
+            }
+            assert used <= {"fetch_raw"}, (node.name, used)
+    imap = ast.parse((SRC / "imap.py").read_text())
+    fetch_raw = next(n for n in ast.walk(imap) if isinstance(n, ast.FunctionDef) and n.name == "fetch_raw")
+    # Keys used to read the response (_find_key(..., b"BODY[]")) are not fetch items.
+    lookups = {
+        id(c)
+        for call in ast.walk(fetch_raw)
+        if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "_find_key"
+        for c in ast.walk(call)
+    }
+    strings = [
+        n.value
+        for n in ast.walk(fetch_raw)
+        if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)) and id(n) not in lookups
+    ]
+    fetches = [s for s in strings if (b"BODY" if isinstance(s, bytes) else "BODY") in s]
+    assert fetches and all((b"BODY.PEEK" if isinstance(s, bytes) else "BODY.PEEK") in s for s in fetches)

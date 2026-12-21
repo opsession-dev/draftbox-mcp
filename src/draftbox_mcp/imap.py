@@ -89,6 +89,20 @@ class MessageSummary:
 
 
 @dataclass(frozen=True)
+class MessageList:
+    """One page of ``list_messages``.
+
+    ``uidvalidity``/``uidnext`` are ``None`` if the server did not report them.
+    A changed ``uidvalidity`` means all previously seen UIDs of the mailbox are void.
+    """
+
+    messages: list[MessageSummary]
+    total: int
+    uidvalidity: int | None
+    uidnext: int | None
+
+
+@dataclass(frozen=True)
 class SearchFilter:
     unread_only: bool = False
     since: date | None = None
@@ -214,10 +228,10 @@ class MailStore:
         if not self.is_readable(mailbox):
             raise MailStoreError(f"mailbox {mailbox!r} is not readable (see DRAFTBOX_READABLE_MAILBOXES)")
 
-    def _examine(self, client: IMAPClient, mailbox: str) -> None:
+    def _examine(self, client: IMAPClient, mailbox: str) -> dict:
         self._require_readable(mailbox)
         try:
-            client.select_folder(mailbox, readonly=True)
+            return client.select_folder(mailbox, readonly=True)
         except IMAPClientError as exc:
             raise MailStoreError(f"mailbox {mailbox!r} does not exist or cannot be opened") from exc
 
@@ -233,17 +247,47 @@ class MailStore:
                 result.append(MailboxInfo(name, tuple(_flag_str(f) for f in flags)))
         return sorted(result, key=lambda m: (m.name != "INBOX", m.name.lower()))
 
-    def list_messages(self, mailbox: str, flt: SearchFilter, limit: int) -> tuple[list[MessageSummary], int]:
-        """Return the newest matching messages (newest first) and the total match count."""
+    def list_messages(
+        self,
+        mailbox: str,
+        flt: SearchFilter,
+        limit: int,
+        *,
+        uid_min: int | None = None,
+        uid_max: int | None = None,
+        order: str = "newest",
+    ) -> MessageList:
+        """Return up to ``limit`` matching messages in ``order`` and the total match count.
+
+        ``uid_min``/``uid_max`` restrict the result to that UID range (both inclusive).
+        Page through a mailbox with ``uid_max = min(uid) - 1`` (newest first) or poll
+        for new mail with ``uid_min = uidnext`` of the previous call.
+        """
+        if uid_min is not None and (not isinstance(uid_min, int) or isinstance(uid_min, bool) or uid_min < 1):
+            raise MailStoreError("uid_min must be a positive integer")
+        if uid_max is not None and (not isinstance(uid_max, int) or isinstance(uid_max, bool) or uid_max < 1):
+            raise MailStoreError("uid_max must be a positive integer")
+        if uid_min is not None and uid_max is not None and uid_min > uid_max:
+            raise MailStoreError("uid_min must be less than or equal to uid_max")
+        if order not in {"newest", "oldest"}:
+            raise MailStoreError("order must be newest or oldest")
         limit = max(1, min(limit, self.max_results))
         criteria, charset = build_search_criteria(flt)
         with self._connect() as client:
-            self._examine(client, mailbox)
-            uids = sorted(client.search(criteria, charset=charset), reverse=True)
+            status = self._examine(client, mailbox)
+            validity = _status_int(status, b"UIDVALIDITY")
+            next_uid = _status_int(status, b"UIDNEXT")
+            lowest, highest = uid_min or 1, uid_max
+            if uid_min is not None or uid_max is not None:
+                criteria += ["UID", f"{lowest}:{highest or '*'}"]
+            uids = client.search(criteria, charset=charset)
+            # "n:*" always includes the highest UID, even if it is below n (RFC 3501 6.4.8).
+            uids = [u for u in uids if u >= lowest and (highest is None or u <= highest)]
+            uids.sort(reverse=order == "newest")
             total = len(uids)
             selected = uids[:limit]
             if not selected:
-                return [], total
+                return MessageList([], total, validity, next_uid)
             data = client.fetch(selected, [_LIST_HEADER_FIELDS, b"FLAGS", b"RFC822.SIZE"])
         parser = BytesHeaderParser(policy=policy.default)
         out = []
@@ -264,7 +308,7 @@ class MailStore:
                     size=int(item.get(b"RFC822.SIZE", 0) or 0),
                 )
             )
-        return out, total
+        return MessageList(out, total, validity, next_uid)
 
     def fetch_raw(self, mailbox: str, uid: int) -> tuple[bytes, bool]:
         """Fetch a full message without marking it as read.
@@ -401,6 +445,13 @@ class MailStore:
             raise MailStoreError("keyword tagging is not allowed in protected mailboxes")
         with self._connect() as client:
             self._require_readable(mailbox)
+            # Same protection as organize: also refuse folders the server marks as
+            # \Trash, \Junk, \Sent, \Drafts, \All or \Flagged, whatever their name.
+            listed = [f for f, _d, name in client.list_folders("", mailbox) if str(name) == mailbox]
+            if not listed:
+                raise MailStoreError(f"mailbox {mailbox!r} does not exist")
+            if {_flag_str(f).lower() for f in listed[0]} & PROTECTED_SPECIAL_USE:
+                raise MailStoreError("keyword tagging is not allowed in protected mailboxes")
             flags = client.select_folder(mailbox, readonly=False).get(b"PERMANENTFLAGS", ())
             if b"\\*" not in flags and "\\*" not in flags:
                 raise MailStoreError("server does not allow permanent keywords")
@@ -440,3 +491,12 @@ def _safe_logout(client: IMAPClient) -> None:
     except Exception:
         with contextlib.suppress(Exception):
             client.shutdown()
+
+
+def _status_int(status: dict, key: bytes) -> int | None:
+    value = status.get(key, status.get(key.decode()))
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None

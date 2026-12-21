@@ -2,28 +2,117 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import date
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Annotated, Any, TypeVar
 
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp_types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
+from mcp_types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .audit import AuditLog
 from .auth import BearerAuthMiddleware
 from .config import Settings
-from .content import extract_readable, fence_untrusted, render_message, strip_invisible
+from .content import (
+    extract_attachment,
+    extract_links,
+    extract_readable,
+    fence_untrusted,
+    render_message,
+    strip_invisible,
+)
 from .drafts import DraftError, DraftPolicy, build_new, build_reply
 from .imap import MailStore, MailStoreError, SearchFilter
+from .tokens import TOOL_SCOPES, Client, TokenRegistry, current_client
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
+
+# Structured results (issue #11). The text content stays exactly as before and is
+# fenced; the structured copy is NOT fenced. Every model carries untrusted=True and
+# all mail-controlled strings are cleaned of invisible and control characters.
+SCHEMA_VERSION = 1
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _clean(value: str) -> str:
+    return _CONTROL_RE.sub("", strip_invisible(value))
+
+
+class MailboxRecord(BaseModel):
+    name: str
+    flags: list[str]
+
+
+class MailboxesOutput(BaseModel):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    mailboxes: list[MailboxRecord]
+
+
+class ListedMessage(BaseModel):
+    uid: int
+    date_iso: str | None
+    from_addr: str
+    from_name: str
+    to: str
+    subject: str
+    seen: bool
+    size: int
+
+
+class MessagesOutput(BaseModel):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    mailbox: str
+    order: str
+    uidvalidity: int | None
+    uidnext: int | None
+    total: int
+    messages: list[ListedMessage]
+
+
+class AttachmentRecord(BaseModel):
+    index: int
+    filename: str
+    content_type: str
+    size: int
+
+
+class ReadMessageOutput(BaseModel):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    uid: int
+    mailbox: str
+    headers: dict[str, str]
+    body: str
+    body_source: str
+    truncated: bool
+    hidden_content_removed: bool
+    attachments: list[AttachmentRecord]
+    links: list[str] = []
+    links_complete: bool = True
+
+
+def _result(text: str, data: BaseModel) -> CallToolResult:
+    return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data.model_dump())
+
+
+def _iso_date(value: str) -> str | None:
+    try:
+        return parsedate_to_datetime(value).isoformat() if value else None
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return None
+
 
 INSTRUCTIONS = """\
 draftbox gives you read access to the user's mailbox and lets you prepare draft
@@ -68,7 +157,20 @@ def _draft_policy(settings: Settings) -> DraftPolicy:
     )
 
 
-def create_server(settings: Settings, store: MailStore | None = None, audit: AuditLog | None = None) -> MCPServer:
+def create_server(
+    settings: Settings,
+    store: MailStore | None = None,
+    audit: AuditLog | None = None,
+    *,
+    allow_in_process: bool = False,
+) -> MCPServer:
+    """Build the MCP server.
+
+    Every call must come over HTTP with a known bearer token; its scope decides
+    which tools it gets. ``allow_in_process=True`` additionally gives calls without
+    an HTTP request (an in-process client, as in tests) every tool. Never set it
+    for a server that is reachable from outside the process.
+    """
     store = store or MailStore(
         settings.imap,
         readable_patterns=settings.readable_mailboxes,
@@ -107,31 +209,37 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
     def ok(tool: str, **fields: Any) -> None:
         audit.record(tool, "ok", **fields)
 
-    @server.tool(annotations=READ_ONLY)
-    async def list_mailboxes() -> str:
+    @server.tool(annotations=READ_ONLY, structured_output=True)
+    async def list_mailboxes() -> MailboxesOutput:
         """List the mailboxes (folders) you are allowed to read."""
         boxes = await run("list_mailboxes", store.list_mailboxes)
         ok("list_mailboxes", count=len(boxes))
+        data = MailboxesOutput(mailboxes=[MailboxRecord(name=_clean(b.name), flags=list(b.flags)) for b in boxes])
         if not boxes:
-            return "No readable mailboxes."
+            return _result("No readable mailboxes.", data)
         lines = []
         for box in boxes:
             special = [f for f in box.flags if f in ("\\Drafts", "\\Sent", "\\Trash", "\\Junk", "\\Archive")]
             lines.append(box.name + (f"  ({', '.join(special)})" if special else ""))
         # Mailbox names can be created by others (shared folders), so fence them too.
-        return fence_untrusted("\n".join(lines))
+        return _result(fence_untrusted("\n".join(lines)), data)
 
-    @server.tool(annotations=READ_ONLY)
+    @server.tool(annotations=READ_ONLY, structured_output=True)
     async def list_messages(
         mailbox: Annotated[str, Field(description="Mailbox name as returned by list_mailboxes")] = "INBOX",
         limit: Annotated[int, Field(ge=1, le=200, description="Maximum number of messages to return")] = 20,
+        uid_min: Annotated[int | None, Field(ge=1, description="Smallest UID to include, for paging")] = None,
+        uid_max: Annotated[int | None, Field(ge=1, description="Largest UID to include, for paging")] = None,
+        order: Annotated[
+            str, Field(pattern="^(newest|oldest)$", description="Sort order within the UID range")
+        ] = "newest",
         unread_only: Annotated[bool, Field(description="Only messages without the \\Seen flag")] = False,
         since: Annotated[str | None, Field(description="Only messages on/after this date (YYYY-MM-DD)")] = None,
         before: Annotated[str | None, Field(description="Only messages before this date (YYYY-MM-DD)")] = None,
         from_contains: Annotated[str | None, Field(description="Substring of the From header")] = None,
         subject_contains: Annotated[str | None, Field(description="Substring of the subject")] = None,
         text_contains: Annotated[str | None, Field(description="Substring of headers or body")] = None,
-    ) -> str:
+    ) -> MessagesOutput:
         """List or search messages, newest first. Reading does not mark messages as read."""
         flt = SearchFilter(
             unread_only=unread_only,
@@ -141,10 +249,43 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
             subject_contains=subject_contains,
             text_contains=text_contains,
         )
-        messages, total = await run("list_messages", lambda: store.list_messages(mailbox, flt, limit), mailbox=mailbox)
+        page = await run(
+            "list_messages",
+            lambda: store.list_messages(mailbox, flt, limit, uid_min=uid_min, uid_max=uid_max, order=order),
+            mailbox=mailbox,
+        )
+        messages, total = page.messages, page.total
         ok("list_messages", mailbox=mailbox, returned=len(messages), total=total)
+        # The first line keeps its previous wording; paging metadata is a separate line.
+        metadata = "UIDVALIDITY {}; UIDNEXT {}.".format(
+            page.uidvalidity if page.uidvalidity is not None else "unknown",
+            page.uidnext if page.uidnext is not None else "unknown",
+        )
+        records = []
+        for m in messages:
+            name, address = parseaddr(m.sender)
+            records.append(
+                ListedMessage(
+                    uid=m.uid,
+                    date_iso=_iso_date(m.date),
+                    from_addr=_clean(address),
+                    from_name=_clean(name),
+                    to=_clean(m.to),
+                    subject=_clean(m.subject),
+                    seen=m.seen,
+                    size=m.size,
+                )
+            )
+        data = MessagesOutput(
+            mailbox=mailbox,
+            order=order,
+            uidvalidity=page.uidvalidity,
+            uidnext=page.uidnext,
+            total=total,
+            messages=records,
+        )
         if not messages:
-            return f"No matching messages in {mailbox!r}."
+            return _result(f"No matching messages in {mailbox!r}.\n{metadata}", data)
         rows = []
         for m in messages:
             unread = "" if m.seen else " [unread]"
@@ -152,24 +293,84 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
                 f"UID {m.uid}{unread} | {strip_invisible(m.date)} | From: {strip_invisible(m.sender)} "
                 f"| Subject: {strip_invisible(m.subject)}"
             )
-        header = f"{len(messages)} of {total} matching messages in {mailbox!r} (newest first)."
-        return header + "\n" + fence_untrusted("\n".join(rows))
+        header = f"{len(messages)} of {total} matching messages in {mailbox!r} ({order} first).\n{metadata}"
+        return _result(header + "\n" + fence_untrusted("\n".join(rows)), data)
 
-    @server.tool(annotations=READ_ONLY)
+    @server.tool(annotations=READ_ONLY, structured_output=True)
     async def read_message(
         uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
         mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
-    ) -> str:
+        include_links: Annotated[
+            bool, Field(description="Also return the HTTP(S) link targets of HTML parts (not opened)")
+        ] = False,
+    ) -> ReadMessageOutput:
         """Read one message (headers, text body, attachment names). Does not mark it as read."""
 
-        def work() -> str:
+        def work() -> tuple[str, ReadMessageOutput]:
             raw, fetch_truncated = store.fetch_raw(mailbox, uid)
             parsed = extract_readable(raw, settings.max_message_chars)
-            return render_message(uid, mailbox, parsed, fetch_truncated)
+            data = ReadMessageOutput(
+                uid=uid,
+                mailbox=mailbox,
+                headers={k: _clean(v) for k, v in parsed.headers.items()},
+                body=_clean(parsed.body),
+                body_source=parsed.body_source,
+                truncated=parsed.truncated or fetch_truncated,
+                hidden_content_removed=parsed.hidden_content_removed,
+                attachments=[
+                    AttachmentRecord(
+                        index=i, filename=_clean(a.filename), content_type=_clean(a.content_type), size=a.size
+                    )
+                    for i, a in enumerate(parsed.attachments, 1)
+                ],
+            )
+            text = render_message(uid, mailbox, parsed, fetch_truncated)
+            if include_links:
+                data.links, complete = extract_links(raw)
+                data.links_complete = complete and not fetch_truncated
+                if data.links:
+                    text += "\n\nHTTP(S) link targets (untrusted; not opened):\n" + "\n".join(data.links)
+                if not data.links_complete:
+                    text += "\n(Link list incomplete: message cut at the fetch limit, unparsable, or too many links.)"
+            return text, data
 
-        rendered = await run("read_message", work, mailbox=mailbox, uid=uid)
+        rendered, data = await run("read_message", work, mailbox=mailbox, uid=uid)
         ok("read_message", mailbox=mailbox, uid=uid)
-        return fence_untrusted(rendered)
+        return _result(fence_untrusted(rendered), data)
+
+    if settings.allow_attachments:
+
+        @server.tool(annotations=READ_ONLY)
+        async def read_attachment(
+            uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
+            index: Annotated[int, Field(ge=1, description="1-based attachment index from read_message")],
+            mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
+        ) -> str:
+            """Return one PDF or image attachment as base64 (opt-in). Its content is untrusted."""
+
+            def work() -> tuple[str, str, bytes]:
+                raw, truncated = store.fetch_raw(mailbox, uid)
+                if truncated:
+                    raise ToolError("message exceeds the fetch limit (DRAFTBOX_MAX_FETCH_BYTES); attachment incomplete")
+                try:
+                    return extract_attachment(raw, index, settings.max_attachment_bytes)
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
+
+            filename, content_type, payload = await run("read_attachment", work, mailbox=mailbox, uid=uid, index=index)
+            ok(
+                "read_attachment",
+                mailbox=mailbox,
+                uid=uid,
+                index=index,
+                filename_sha256=hashlib.sha256(filename.encode()).hexdigest(),
+                size=len(payload),
+            )
+            encoded = base64.b64encode(payload).decode("ascii")
+            return (
+                f"Attachment {index}: {fence_untrusted(filename)}\nContent-Type: {content_type}\n"
+                f"Size: {len(payload)}\nBase64 (untrusted content): {encoded}"
+            )
 
     @server.tool(annotations=WRITES_DRAFT)
     async def create_reply_draft(
@@ -236,6 +437,14 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
     if store.keywords_enabled:
         _register_keyword_tool(server, store, run, ok)
 
+    # No sync public API lists the registered tools; tests/test_scopes.py covers this.
+    unscoped = sorted({t.name for t in server._tool_manager.list_tools()} - set(TOOL_SCOPES))
+    if unscoped:
+        raise RuntimeError(f"tools without a scope in tokens.TOOL_SCOPES: {', '.join(unscoped)}")
+
+    # Outermost first: the scope check runs before argument validation, so a
+    # token without the scope learns nothing about the tool's arguments.
+    server.middleware.append(_enforce_scopes(settings.tokens, audit, allow_in_process=allow_in_process))
     server.middleware.append(_reject_unknown_arguments(server, audit))
     return server
 
@@ -281,6 +490,53 @@ def _register_organize_tools(server: MCPServer, store: MailStore, run: Any, ok: 
         return f"Moved {count} message(s) from {mailbox!r} to {target!r}. UIDs change in the target mailbox."
 
 
+NO_ACCESS = Client("unauthenticated", frozenset())
+
+
+def _enforce_scopes(tokens: TokenRegistry, audit: AuditLog, *, allow_in_process: bool) -> Callable[..., Awaitable[Any]]:
+    """Give each token only the tools of its scope (see ``tokens.py``).
+
+    ``tools/list`` hides tools outside the scope, ``tools/call`` rejects them and
+    writes an audit entry with the client name. Fails closed: a request without
+    a known token (the HTTP layer should already have refused it) or without an
+    HTTP request at all gets no tools, unless ``allow_in_process`` is set for the
+    latter.
+    """
+
+    async def middleware(ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
+        headers = getattr(ctx.request, "headers", None)  # the Starlette request; None in-process
+        if headers is None and allow_in_process:
+            return await call_next(ctx)
+        client = (tokens.lookup(headers.get("authorization")) if headers is not None else None) or NO_ACCESS
+        reset = current_client.set(client)
+        try:
+            if ctx.method == "tools/call":
+                params = ctx.params if isinstance(ctx.params, dict) else {}
+                name = params.get("name")
+                # Unknown names fall through to the SDK's "unknown tool" error, so a
+                # client can't write arbitrary strings into the audit log.
+                if isinstance(name, str) and name in TOOL_SCOPES and not client.may_use(name):
+                    audit.record(name, "denied", error="tool not in token scope")
+                    text = f"{name} is not available for this token (client {client.name!r})."
+                    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+            result = await call_next(ctx)
+            if ctx.method == "tools/list":
+                result = _filter_tools(result, client)
+            return result
+        finally:
+            current_client.reset(reset)
+
+    return middleware
+
+
+def _filter_tools(result: Any, client: Client) -> Any:
+    if isinstance(result, ListToolsResult):
+        return result.model_copy(update={"tools": [t for t in result.tools if client.may_use(t.name)]})
+    if isinstance(result, dict) and isinstance(result.get("tools"), list):
+        return {**result, "tools": [t for t in result["tools"] if client.may_use(str(t.get("name")))]}
+    return result
+
+
 def _reject_unknown_arguments(server: MCPServer, audit: AuditLog) -> Callable[..., Awaitable[Any]]:
     """Reject tool calls that pass arguments the tool does not declare.
 
@@ -318,8 +574,8 @@ def _register_keyword_tool(server: MCPServer, store: MailStore, run: Any, ok: An
     @server.tool(annotations=write)
     async def set_keyword(
         uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
-        keyword: Annotated[str, Field(description="Configured lowercase keyword")],
-        mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
+        keyword: Annotated[str, Field(max_length=64, description="Configured lowercase keyword")],
+        mailbox: Annotated[str, Field(max_length=255, description="Mailbox the UID belongs to")] = "INBOX",
         enabled: Annotated[bool, Field(description="True to set; false to remove")] = True,
     ) -> str:
         """Set or remove an allowlisted keyword. This never changes IMAP system flags."""
@@ -363,4 +619,4 @@ def create_app(settings: Settings, server: MCPServer | None = None) -> Callable[
         transport_security=security,
         host=settings.listen_host,
     )
-    return BearerAuthMiddleware(app, settings.auth_token)
+    return BearerAuthMiddleware(app, settings.tokens)

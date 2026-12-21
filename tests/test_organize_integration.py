@@ -28,7 +28,9 @@ def setup(make_settings, make_store, admin):
     def factory(**overrides):
         settings = make_settings(**overrides)
         stream = io.StringIO()
-        return create_server(settings, store=make_store(settings), audit=AuditLog(stream=stream)), stream
+        return create_server(
+            settings, store=make_store(settings), audit=AuditLog(stream=stream), allow_in_process=True
+        ), stream
 
     return factory
 
@@ -55,15 +57,25 @@ async def test_keywords_write_only_user_keyword_and_preserve_seen(setup, admin):
     uid = uids_in(admin, "INBOX")[0]
     server, audit = setup(**KEYWORDS)
     async with Client(server) as client:
+        assert "set_keyword" in {t.name for t in (await client.list_tools()).tools}
         result = await client.call_tool("set_keyword", {"uid": uid, "keyword": "processed"})
         assert not result.is_error, text_of(result)
+        admin.select_folder("INBOX", readonly=True)
+        flags = admin.fetch([uid], [b"FLAGS"])[uid][b"FLAGS"]
+        assert b"processed" in flags and b"\\Seen" not in flags  # the write really happened
         result = await client.call_tool("set_keyword", {"uid": uid, "keyword": "processed", "enabled": False})
         assert not result.is_error, text_of(result)
+        rejected = [
+            await client.call_tool("set_keyword", {"uid": uid, "keyword": "urgent"}),
+            await client.call_tool("set_keyword", {"uid": uid, "keyword": "processed", "mailbox": "Drafts"}),
+        ]
+        assert all(r.is_error for r in rejected)
     admin.select_folder("INBOX", readonly=True)
     flags = admin.fetch([uid], [b"FLAGS"])[uid][b"FLAGS"]
-    assert b"\\Seen" not in flags and b"processed" not in flags
-    outcomes = [json.loads(line)["outcome"] for line in audit.getvalue().splitlines()]
-    assert outcomes == ["ok", "ok"]
+    assert b"\\Seen" not in flags and b"processed" not in flags and b"urgent" not in flags
+    entries = [json.loads(line) for line in audit.getvalue().splitlines()]
+    assert [e["outcome"] for e in entries] == ["ok", "ok", "rejected", "rejected"]
+    assert all(e["tool"] == "set_keyword" for e in entries)
 
 
 async def test_create_mailbox_rules(setup, admin):
