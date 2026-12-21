@@ -28,6 +28,7 @@ FORBIDDEN_SECRET_ENV_VARS = (
 )
 
 MIN_TOKEN_LENGTH = 32
+KEYWORD_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 class ConfigError(ValueError):
@@ -53,6 +54,7 @@ class Settings:
     allowed_hosts: tuple[str, ...]
     readable_mailboxes: tuple[str, ...]
     organize_targets: tuple[str, ...]
+    keyword_allowlist: tuple[str, ...]
     drafts_mailbox: str | None
     from_address: str
     own_addresses: frozenset[str]
@@ -204,6 +206,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         if any(p.strip() in ("*", "**") for p in organize_targets):
             raise ConfigError("DRAFTBOX_ORGANIZE_TARGETS must not be '*'; name the allowed area explicitly")
 
+    keyword_allowlist: tuple[str, ...] = ()
+    if _bool(env, "ALLOW_KEYWORDS", False):
+        keyword_allowlist = _list(env, "KEYWORD_ALLOWLIST")
+        if not keyword_allowlist:
+            raise ConfigError("DRAFTBOX_ALLOW_KEYWORDS=true requires DRAFTBOX_KEYWORD_ALLOWLIST")
+        if any(not KEYWORD_RE.fullmatch(word) for word in keyword_allowlist):
+            raise ConfigError("DRAFTBOX_KEYWORD_ALLOWLIST entries must be lowercase atoms")
+        if len(set(keyword_allowlist)) != len(keyword_allowlist):
+            raise ConfigError("DRAFTBOX_KEYWORD_ALLOWLIST entries must be unique")
+
     subject_prefix = _get(env, "SUBJECT_PREFIX", "") or ""
     if re.search(r"[\x00-\x1f\x7f]", subject_prefix):
         raise ConfigError("DRAFTBOX_SUBJECT_PREFIX must not contain control characters")
@@ -220,6 +232,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         allowed_hosts=_list(env, "ALLOWED_HOSTS", local_hosts),
         readable_mailboxes=_list(env, "READABLE_MAILBOXES", "INBOX"),
         organize_targets=organize_targets,
+        keyword_allowlist=keyword_allowlist,
         drafts_mailbox=_get(env, "DRAFTS_MAILBOX"),
         from_address=from_address,
         own_addresses=frozenset(own),

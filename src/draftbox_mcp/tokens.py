@@ -7,7 +7,7 @@ Scopes:
 
 - ``read``: ``list_mailboxes``, ``list_messages``, ``read_message``, ``read_attachment``
 - ``draft``: ``read`` plus ``create_reply_draft`` and ``create_draft``
-- ``organize``: ``read`` plus ``create_mailbox`` and ``move_messages``
+- ``organize``: ``read`` plus ``create_mailbox``, ``move_messages`` and ``set_keyword``
 - ``all``: everything the server has enabled
 
 A scope only *limits* a token. Tools that are disabled in the server
@@ -45,6 +45,7 @@ TOOL_SCOPES: Mapping[str, str] = {
     "create_draft": DRAFT,
     "create_mailbox": ORGANIZE,
     "move_messages": ORGANIZE,
+    "set_keyword": ORGANIZE,
 }
 
 # Name of the client that holds the single DRAFTBOX_AUTH_TOKEN_FILE token.

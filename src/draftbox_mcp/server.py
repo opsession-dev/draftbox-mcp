@@ -178,6 +178,7 @@ def create_server(
         max_fetch_bytes=settings.max_fetch_bytes,
         max_results=settings.max_results,
         organize_patterns=settings.organize_targets,
+        keyword_allowlist=settings.keyword_allowlist,
     )
     audit = audit or AuditLog(settings.audit_log_file)
     policy = _draft_policy(settings)
@@ -443,6 +444,9 @@ def create_server(
     if store.organize_enabled:
         _register_organize_tools(server, store, run, ok)
 
+    if store.keywords_enabled:
+        _register_keyword_tool(server, store, run, ok)
+
     # No sync public API lists the registered tools; tests/test_scopes.py covers this.
     unscoped = sorted({t.name for t in server._tool_manager.list_tools()} - set(TOOL_SCOPES))
     if unscoped:
@@ -572,6 +576,29 @@ def _reject_unknown_arguments(server: MCPServer, audit: AuditLog) -> Callable[..
         return await call_next(ctx)
 
     return middleware
+
+
+def _register_keyword_tool(server: MCPServer, store: MailStore, run: Any, ok: Any) -> None:
+    write = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+
+    @server.tool(annotations=write)
+    async def set_keyword(
+        uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
+        keyword: Annotated[str, Field(max_length=64, description="Configured lowercase keyword")],
+        mailbox: Annotated[str, Field(max_length=255, description="Mailbox the UID belongs to")] = "INBOX",
+        enabled: Annotated[bool, Field(description="True to set; false to remove")] = True,
+    ) -> str:
+        """Set or remove an allowlisted keyword. This never changes IMAP system flags."""
+        await run(
+            "set_keyword",
+            lambda: store.set_keyword(mailbox, uid, keyword, enabled=enabled),
+            mailbox=mailbox,
+            uid=uid,
+            keyword=keyword,
+            enabled=enabled,
+        )
+        ok("set_keyword", mailbox=mailbox, uid=uid, keyword=keyword, enabled=enabled)
+        return f"Keyword {keyword!r} {'set' if enabled else 'removed'} on UID {uid}."
 
 
 def _draft_summary(drafts_box: str, draft: Any, reply_to_differs: bool = False) -> str:

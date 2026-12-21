@@ -30,7 +30,7 @@ from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientError, LoginError
 from imapclient.imapclient import DELETED, DRAFTS
 
-from .config import ImapSettings
+from .config import KEYWORD_RE, ImapSettings
 
 log = logging.getLogger(__name__)
 
@@ -167,11 +167,15 @@ class MailStore:
         max_fetch_bytes: int,
         max_results: int,
         organize_patterns: Sequence[str] = (),
+        keyword_allowlist: Sequence[str] = (),
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self._settings = settings
         self._patterns = tuple(readable_patterns)
         self._organize_patterns = tuple(organize_patterns)
+        if any(not isinstance(word, str) or not KEYWORD_RE.fullmatch(word) for word in keyword_allowlist):
+            raise ValueError("keyword_allowlist must contain lowercase keyword atoms")
+        self._keyword_allowlist = frozenset(keyword_allowlist)
         self._drafts_override = drafts_mailbox
         self._max_fetch = max_fetch_bytes
         self.max_results = max_results
@@ -424,6 +428,39 @@ class MailStore:
             else:
                 raise MailStoreError("server supports neither MOVE nor UIDPLUS; refusing to move safely")
         return len(clean)
+
+    @property
+    def keywords_enabled(self) -> bool:
+        return bool(self._keyword_allowlist)
+
+    def set_keyword(self, mailbox: str, uid: int, keyword: str, *, enabled: bool = True) -> None:
+        """Set or remove one configured IMAP keyword, leaving system flags alone."""
+        if not self.keywords_enabled:
+            raise MailStoreError("keyword tagging is disabled (DRAFTBOX_ALLOW_KEYWORDS)")
+        if keyword not in self._keyword_allowlist:
+            raise MailStoreError("keyword is not in DRAFTBOX_KEYWORD_ALLOWLIST")
+        if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
+            raise MailStoreError("uid must be a positive integer")
+        if _last_segment(mailbox) in PROTECTED_NAMES:
+            raise MailStoreError("keyword tagging is not allowed in protected mailboxes")
+        with self._connect() as client:
+            self._require_readable(mailbox)
+            # Same protection as organize: also refuse folders the server marks as
+            # \Trash, \Junk, \Sent, \Drafts, \All or \Flagged, whatever their name.
+            listed = [f for f, _d, name in client.list_folders("", mailbox) if str(name) == mailbox]
+            if not listed:
+                raise MailStoreError(f"mailbox {mailbox!r} does not exist")
+            if {_flag_str(f).lower() for f in listed[0]} & PROTECTED_SPECIAL_USE:
+                raise MailStoreError("keyword tagging is not allowed in protected mailboxes")
+            flags = client.select_folder(mailbox, readonly=False).get(b"PERMANENTFLAGS", ())
+            if b"\\*" not in flags and "\\*" not in flags:
+                raise MailStoreError("server does not allow permanent keywords")
+            if uid not in client.fetch([uid], [b"UID"]):
+                raise MailStoreError(f"message {uid} not found in {mailbox!r}")
+            if enabled:
+                client.add_flags([uid], [keyword.encode("ascii")], silent=True)
+            else:
+                client.remove_flags([uid], [keyword.encode("ascii")], silent=True)
 
 
 def _parse_list_headers(parser: BytesHeaderParser, raw: bytes) -> dict[str, str]:

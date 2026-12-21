@@ -284,4 +284,5 @@ def test_scope_mapping_is_pinned():
         "create_draft": "draft",
         "create_mailbox": "organize",
         "move_messages": "organize",
+        "set_keyword": "organize",
     }
