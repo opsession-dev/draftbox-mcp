@@ -64,6 +64,21 @@ draftbox enforces the rules in code and infrastructure:
 
 There's no send, delete, rename or flag tool, and there won't be one.
 
+### Structured results
+
+`list_mailboxes`, `list_messages` and `read_message` return the text shown above
+**and** a JSON copy (`structuredContent`, schema in each tool's `outputSchema`).
+Every object has `schema_version: 1` and `untrusted: true`. `list_messages` adds
+`uidvalidity`, `uidnext` (or `null` if the server doesn't report them), `total`
+and per message `uid`, `date_iso`, `from_addr`, `from_name`, `to`, `subject`,
+`seen` and `size`. `read_message` adds `headers`, `body`, `body_source`,
+`truncated`, `hidden_content_removed` and `attachments`.
+
+The text is unchanged and fenced as untrusted. The JSON copy is **not** fenced:
+it contains the same third-party mail content. Invisible and control characters
+are removed, but a client that passes these fields to a model must treat them as
+untrusted input, like the fenced text.
+
 > **Risk of organizing:** an injected mail could make the agent move other mails
 > out of your inbox to "hide" them (e.g. a bank notice). Keep the organize area
 > narrow, and remember every move is in the audit log with source, target and UIDs.

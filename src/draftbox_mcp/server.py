@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import date
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Annotated, Any, TypeVar
 
 import anyio
@@ -12,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .audit import AuditLog
@@ -25,6 +27,81 @@ from .tokens import TOOL_SCOPES, Client, TokenRegistry, current_client
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
+
+# Structured results (issue #11). The text content stays exactly as before and is
+# fenced; the structured copy is NOT fenced. Every model carries untrusted=True and
+# all mail-controlled strings are cleaned of invisible and control characters.
+SCHEMA_VERSION = 1
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _clean(value: str) -> str:
+    return _CONTROL_RE.sub("", strip_invisible(value))
+
+
+class MailboxRecord(BaseModel):
+    name: str
+    flags: list[str]
+
+
+class MailboxesOutput(BaseModel):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    mailboxes: list[MailboxRecord]
+
+
+class ListedMessage(BaseModel):
+    uid: int
+    date_iso: str | None
+    from_addr: str
+    from_name: str
+    to: str
+    subject: str
+    seen: bool
+    size: int
+
+
+class MessagesOutput(BaseModel):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    mailbox: str
+    order: str
+    uidvalidity: int | None
+    uidnext: int | None
+    total: int
+    messages: list[ListedMessage]
+
+
+class AttachmentRecord(BaseModel):
+    index: int
+    filename: str
+    content_type: str
+    size: int
+
+
+class ReadMessageOutput(BaseModel):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    uid: int
+    mailbox: str
+    headers: dict[str, str]
+    body: str
+    body_source: str
+    truncated: bool
+    hidden_content_removed: bool
+    attachments: list[AttachmentRecord]
+
+
+def _result(text: str, data: BaseModel) -> CallToolResult:
+    return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data.model_dump())
+
+
+def _iso_date(value: str) -> str | None:
+    try:
+        return parsedate_to_datetime(value).isoformat() if value else None
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return None
+
 
 INSTRUCTIONS = """\
 draftbox gives you read access to the user's mailbox and lets you prepare draft
@@ -120,19 +197,20 @@ def create_server(
     def ok(tool: str, **fields: Any) -> None:
         audit.record(tool, "ok", **fields)
 
-    @server.tool(annotations=READ_ONLY)
-    async def list_mailboxes() -> str:
+    @server.tool(annotations=READ_ONLY, structured_output=True)
+    async def list_mailboxes() -> MailboxesOutput:
         """List the mailboxes (folders) you are allowed to read."""
         boxes = await run("list_mailboxes", store.list_mailboxes)
         ok("list_mailboxes", count=len(boxes))
+        data = MailboxesOutput(mailboxes=[MailboxRecord(name=_clean(b.name), flags=list(b.flags)) for b in boxes])
         if not boxes:
-            return "No readable mailboxes."
+            return _result("No readable mailboxes.", data)
         lines = []
         for box in boxes:
             special = [f for f in box.flags if f in ("\\Drafts", "\\Sent", "\\Trash", "\\Junk", "\\Archive")]
             lines.append(box.name + (f"  ({', '.join(special)})" if special else ""))
         # Mailbox names can be created by others (shared folders), so fence them too.
-        return fence_untrusted("\n".join(lines))
+        return _result(fence_untrusted("\n".join(lines)), data)
 
     @server.tool(annotations=READ_ONLY)
     async def list_messages(
@@ -149,7 +227,7 @@ def create_server(
         from_contains: Annotated[str | None, Field(description="Substring of the From header")] = None,
         subject_contains: Annotated[str | None, Field(description="Substring of the subject")] = None,
         text_contains: Annotated[str | None, Field(description="Substring of headers or body")] = None,
-    ) -> str:
+    ) -> MessagesOutput:
         """List or search messages, newest first. Reading does not mark messages as read."""
         flt = SearchFilter(
             unread_only=unread_only,
@@ -171,8 +249,31 @@ def create_server(
             page.uidvalidity if page.uidvalidity is not None else "unknown",
             page.uidnext if page.uidnext is not None else "unknown",
         )
+        records = []
+        for m in messages:
+            name, address = parseaddr(m.sender)
+            records.append(
+                ListedMessage(
+                    uid=m.uid,
+                    date_iso=_iso_date(m.date),
+                    from_addr=_clean(address),
+                    from_name=_clean(name),
+                    to=_clean(m.to),
+                    subject=_clean(m.subject),
+                    seen=m.seen,
+                    size=m.size,
+                )
+            )
+        data = MessagesOutput(
+            mailbox=mailbox,
+            order=order,
+            uidvalidity=page.uidvalidity,
+            uidnext=page.uidnext,
+            total=total,
+            messages=records,
+        )
         if not messages:
-            return f"No matching messages in {mailbox!r}.\n{metadata}"
+            return _result(f"No matching messages in {mailbox!r}.\n{metadata}", data)
         rows = []
         for m in messages:
             unread = "" if m.seen else " [unread]"
@@ -181,23 +282,36 @@ def create_server(
                 f"| Subject: {strip_invisible(m.subject)}"
             )
         header = f"{len(messages)} of {total} matching messages in {mailbox!r} ({order} first).\n{metadata}"
-        return header + "\n" + fence_untrusted("\n".join(rows))
+        return _result(header + "\n" + fence_untrusted("\n".join(rows)), data)
 
-    @server.tool(annotations=READ_ONLY)
+    @server.tool(annotations=READ_ONLY, structured_output=True)
     async def read_message(
         uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
         mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
-    ) -> str:
+    ) -> ReadMessageOutput:
         """Read one message (headers, text body, attachment names). Does not mark it as read."""
 
-        def work() -> str:
+        def work() -> tuple[str, ReadMessageOutput]:
             raw, fetch_truncated = store.fetch_raw(mailbox, uid)
             parsed = extract_readable(raw, settings.max_message_chars)
-            return render_message(uid, mailbox, parsed, fetch_truncated)
+            data = ReadMessageOutput(
+                uid=uid,
+                mailbox=mailbox,
+                headers={k: _clean(v) for k, v in parsed.headers.items()},
+                body=parsed.body,  # already stripped of invisible characters by extract_readable
+                body_source=parsed.body_source,
+                truncated=parsed.truncated or fetch_truncated,
+                hidden_content_removed=parsed.hidden_content_removed,
+                attachments=[
+                    AttachmentRecord(index=i, filename=_clean(a.filename), content_type=a.content_type, size=a.size)
+                    for i, a in enumerate(parsed.attachments, 1)
+                ],
+            )
+            return render_message(uid, mailbox, parsed, fetch_truncated), data
 
-        rendered = await run("read_message", work, mailbox=mailbox, uid=uid)
+        rendered, data = await run("read_message", work, mailbox=mailbox, uid=uid)
         ok("read_message", mailbox=mailbox, uid=uid)
-        return fence_untrusted(rendered)
+        return _result(fence_untrusted(rendered), data)
 
     @server.tool(annotations=WRITES_DRAFT)
     async def create_reply_draft(
