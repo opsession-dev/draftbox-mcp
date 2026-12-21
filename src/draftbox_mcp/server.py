@@ -223,7 +223,7 @@ def create_server(
         # Mailbox names can be created by others (shared folders), so fence them too.
         return _result(fence_untrusted("\n".join(lines)), data)
 
-    @server.tool(annotations=READ_ONLY)
+    @server.tool(annotations=READ_ONLY, structured_output=True)
     async def list_messages(
         mailbox: Annotated[str, Field(description="Mailbox name as returned by list_mailboxes")] = "INBOX",
         limit: Annotated[int, Field(ge=1, le=200, description="Maximum number of messages to return")] = 20,
@@ -312,12 +312,14 @@ def create_server(
                 uid=uid,
                 mailbox=mailbox,
                 headers={k: _clean(v) for k, v in parsed.headers.items()},
-                body=parsed.body,  # already stripped of invisible characters by extract_readable
+                body=_clean(parsed.body),
                 body_source=parsed.body_source,
                 truncated=parsed.truncated or fetch_truncated,
                 hidden_content_removed=parsed.hidden_content_removed,
                 attachments=[
-                    AttachmentRecord(index=i, filename=_clean(a.filename), content_type=a.content_type, size=a.size)
+                    AttachmentRecord(
+                        index=i, filename=_clean(a.filename), content_type=_clean(a.content_type), size=a.size
+                    )
                     for i, a in enumerate(parsed.attachments, 1)
                 ],
             )

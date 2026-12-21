@@ -71,7 +71,7 @@ There's no send, delete, rename or flag tool, and there won't be one.
 **and** a JSON copy (`structuredContent`, schema in each tool's `outputSchema`).
 Every object has `schema_version: 1` and `untrusted: true`. `list_messages` adds
 `uidvalidity`, `uidnext` (or `null` if the server doesn't report them), `total`
-and per message `uid`, `date_iso`, `from_addr`, `from_name`, `to`, `subject`,
+and per message `uid`, `date_iso` (ISO 8601, without offset for `-0000` dates, `null` if unparsable), `from_addr`, `from_name`, `to`, `subject`,
 `seen` and `size`. `read_message` adds `headers`, `body`, `body_source`,
 `truncated`, `hidden_content_removed` and `attachments`.
 

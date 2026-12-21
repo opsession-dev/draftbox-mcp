@@ -82,9 +82,22 @@ async def test_list_messages_unknown_status(server, store, monkeypatch):
 
 
 async def test_read_message(server, store, monkeypatch):
-    raw = make_mail(subject=f"Sub{ZWSP}ject", body="Hello\n")
+    raw = make_mail(subject=f"Sub{ZWSP}ject", body="Hello\x07\n")
     monkeypatch.setattr(store, "fetch_raw", lambda mailbox, uid: (raw, False))
     text, data = await call(server, "read_message", {"uid": 3})
-    assert text.startswith("<<<UNTRUSTED") or "UNTRUSTED" in text.splitlines()[0]
+    from draftbox_mcp.content import extract_readable, render_message
+
+    expected = render_message(3, "INBOX", extract_readable(raw, 50000), False)
+    assert expected in text and text != expected  # unchanged rendering, fenced as a whole
     assert data["headers"]["Subject"] == "Subject" and data["body"].startswith("Hello")
     assert data["uid"] == 3 and data["attachments"] == [] and data["truncated"] is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("Wed, 09 Dec 2026 10:00:00 -0000", "2026-12-09T10:00:00"), ("not a date", None), ("", None)],
+)
+def test_iso_date(value, expected):
+    from draftbox_mcp.server import _iso_date
+
+    assert _iso_date(value) == expected
