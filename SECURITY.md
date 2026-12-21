@@ -27,4 +27,5 @@ Only the latest release is supported.
 
 The 0.3.0 defaults intentionally expose only INBOX and trust only localhost Host
 headers. Remote deployments must set `DRAFTBOX_ALLOWED_HOSTS` explicitly. Keyword
-and attachment operations are opt-in and covered by their own allowlists and limits.
+changes are opt-in and limited to an allowlist. Attachment reading is opt-in and
+size-limited.
