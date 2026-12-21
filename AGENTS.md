@@ -11,6 +11,8 @@ draftbox-mcp is a security boundary. These invariants are non-negotiable:
   drafts must pass `AddressAllowlist`.
 - Never read secrets from environment variables. Never log message bodies or subjects.
 - Mail content returned to the agent must go through `fence_untrusted`.
+- Every tool needs an entry in `tokens.TOOL_SCOPES` (`create_server` refuses to start
+  otherwise). Writing tools must never get the `read` scope.
 
 `tests/test_no_send_guard.py` enforces part of this. Don't weaken it.
 

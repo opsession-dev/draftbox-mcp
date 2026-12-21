@@ -7,7 +7,8 @@ report anything that lets an agent (or the content of an e-mail) do one of these
 - obtain the IMAP credentials,
 - add, change or hide draft recipients beyond what is documented,
 - modify, move or delete existing messages or folders,
-- bypass the bearer-token authentication.
+- bypass the bearer-token authentication,
+- use a tool outside its token's scope (for example, a `read` token that writes a draft or moves mail).
 
 **Do not open a public issue.** Use GitHub's
 [private vulnerability reporting](https://github.com/opsession-dev/draftbox-mcp/security/advisories/new).

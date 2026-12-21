@@ -11,7 +11,7 @@ import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp_types import CallToolResult, TextContent, ToolAnnotations
+from mcp_types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
 from pydantic import Field
 
 from . import __version__
@@ -21,6 +21,7 @@ from .config import Settings
 from .content import extract_readable, fence_untrusted, render_message, strip_invisible
 from .drafts import DraftError, DraftPolicy, build_new, build_reply
 from .imap import MailStore, MailStoreError, SearchFilter
+from .tokens import TOOL_SCOPES, Client, TokenRegistry, current_client
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -68,7 +69,20 @@ def _draft_policy(settings: Settings) -> DraftPolicy:
     )
 
 
-def create_server(settings: Settings, store: MailStore | None = None, audit: AuditLog | None = None) -> MCPServer:
+def create_server(
+    settings: Settings,
+    store: MailStore | None = None,
+    audit: AuditLog | None = None,
+    *,
+    allow_in_process: bool = False,
+) -> MCPServer:
+    """Build the MCP server.
+
+    Every call must come over HTTP with a known bearer token; its scope decides
+    which tools it gets. ``allow_in_process=True`` additionally gives calls without
+    an HTTP request (an in-process client, as in tests) every tool. Never set it
+    for a server that is reachable from outside the process.
+    """
     store = store or MailStore(
         settings.imap,
         readable_patterns=settings.readable_mailboxes,
@@ -232,6 +246,14 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
     if store.organize_enabled:
         _register_organize_tools(server, store, run, ok)
 
+    # No sync public API lists the registered tools; tests/test_scopes.py covers this.
+    unscoped = sorted({t.name for t in server._tool_manager.list_tools()} - set(TOOL_SCOPES))
+    if unscoped:
+        raise RuntimeError(f"tools without a scope in tokens.TOOL_SCOPES: {', '.join(unscoped)}")
+
+    # Outermost first: the scope check runs before argument validation, so a
+    # token without the scope learns nothing about the tool's arguments.
+    server.middleware.append(_enforce_scopes(settings.tokens, audit, allow_in_process=allow_in_process))
     server.middleware.append(_reject_unknown_arguments(server, audit))
     return server
 
@@ -275,6 +297,53 @@ def _register_organize_tools(server: MCPServer, store: MailStore, run: Any, ok: 
         )
         ok("move_messages", mailbox=mailbox, target=target, uids=uids)
         return f"Moved {count} message(s) from {mailbox!r} to {target!r}. UIDs change in the target mailbox."
+
+
+NO_ACCESS = Client("unauthenticated", frozenset())
+
+
+def _enforce_scopes(tokens: TokenRegistry, audit: AuditLog, *, allow_in_process: bool) -> Callable[..., Awaitable[Any]]:
+    """Give each token only the tools of its scope (see ``tokens.py``).
+
+    ``tools/list`` hides tools outside the scope, ``tools/call`` rejects them and
+    writes an audit entry with the client name. Fails closed: a request without
+    a known token (the HTTP layer should already have refused it) or without an
+    HTTP request at all gets no tools, unless ``allow_in_process`` is set for the
+    latter.
+    """
+
+    async def middleware(ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
+        headers = getattr(ctx.request, "headers", None)  # the Starlette request; None in-process
+        if headers is None and allow_in_process:
+            return await call_next(ctx)
+        client = (tokens.lookup(headers.get("authorization")) if headers is not None else None) or NO_ACCESS
+        reset = current_client.set(client)
+        try:
+            if ctx.method == "tools/call":
+                params = ctx.params if isinstance(ctx.params, dict) else {}
+                name = params.get("name")
+                # Unknown names fall through to the SDK's "unknown tool" error, so a
+                # client can't write arbitrary strings into the audit log.
+                if isinstance(name, str) and name in TOOL_SCOPES and not client.may_use(name):
+                    audit.record(name, "denied", error="tool not in token scope")
+                    text = f"{name} is not available for this token (client {client.name!r})."
+                    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+            result = await call_next(ctx)
+            if ctx.method == "tools/list":
+                result = _filter_tools(result, client)
+            return result
+        finally:
+            current_client.reset(reset)
+
+    return middleware
+
+
+def _filter_tools(result: Any, client: Client) -> Any:
+    if isinstance(result, ListToolsResult):
+        return result.model_copy(update={"tools": [t for t in result.tools if client.may_use(t.name)]})
+    if isinstance(result, dict) and isinstance(result.get("tools"), list):
+        return {**result, "tools": [t for t in result["tools"] if client.may_use(str(t.get("name")))]}
+    return result
 
 
 def _reject_unknown_arguments(server: MCPServer, audit: AuditLog) -> Callable[..., Awaitable[Any]]:
@@ -336,4 +405,4 @@ def create_app(settings: Settings, server: MCPServer | None = None) -> Callable[
         transport_security=security,
         host=settings.listen_host,
     )
-    return BearerAuthMiddleware(app, settings.auth_token)
+    return BearerAuthMiddleware(app, settings.tokens)
