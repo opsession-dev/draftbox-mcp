@@ -30,7 +30,7 @@ from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientError, LoginError
 from imapclient.imapclient import DELETED, DRAFTS
 
-from .config import ImapSettings
+from .config import KEYWORD_RE, ImapSettings
 
 log = logging.getLogger(__name__)
 
@@ -159,6 +159,8 @@ class MailStore:
         self._settings = settings
         self._patterns = tuple(readable_patterns)
         self._organize_patterns = tuple(organize_patterns)
+        if any(not isinstance(word, str) or not KEYWORD_RE.fullmatch(word) for word in keyword_allowlist):
+            raise ValueError("keyword_allowlist must contain lowercase keyword atoms")
         self._keyword_allowlist = frozenset(keyword_allowlist)
         self._drafts_override = drafts_mailbox
         self._max_fetch = max_fetch_bytes
@@ -395,6 +397,8 @@ class MailStore:
             raise MailStoreError("keyword is not in DRAFTBOX_KEYWORD_ALLOWLIST")
         if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
             raise MailStoreError("uid must be a positive integer")
+        if _last_segment(mailbox) in PROTECTED_NAMES:
+            raise MailStoreError("keyword tagging is not allowed in protected mailboxes")
         with self._connect() as client:
             self._require_readable(mailbox)
             flags = client.select_folder(mailbox, readonly=False).get(b"PERMANENTFLAGS", ())

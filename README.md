@@ -133,7 +133,7 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_READABLE_MAILBOXES` | `*` | Comma-separated glob patterns, e.g. `INBOX,Archiv/*` |
 | `DRAFTBOX_ALLOW_ORGANIZE` | `false` | Enables `create_mailbox` and `move_messages` |
 | `DRAFTBOX_ALLOW_KEYWORDS` | `false` | Enables keyword tagging |
-| `DRAFTBOX_KEYWORD_ALLOWLIST` | *(required if enabled)* | Comma-separated lowercase keyword atoms |
+| `DRAFTBOX_KEYWORD_ALLOWLIST` | *(required if enabled)* | Comma-separated lowercase keyword atoms; tagging is refused in Trash, Spam, Drafts and Sent |
 | `DRAFTBOX_ORGANIZE_TARGETS` | *(required if organizing)* | Glob patterns of folders the agent may create and move into, e.g. `Immobilien/*`. Use the mailbox names exactly as `list_mailboxes` shows them (some servers use `.` instead of `/` as separator). Targets must also be readable. |
 | `DRAFTBOX_DRAFTS_MAILBOX` | auto | Drafts folder. Auto-detected via `\Drafts`, with fallbacks such as `Entwürfe`. |
 | `DRAFTBOX_FROM` | IMAP user | `From` of drafts, e.g. `Max Muster <max@example.com>` |

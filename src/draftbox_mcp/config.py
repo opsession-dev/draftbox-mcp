@@ -27,6 +27,7 @@ FORBIDDEN_SECRET_ENV_VARS = (
 )
 
 MIN_TOKEN_LENGTH = 32
+KEYWORD_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
 class ConfigError(ValueError):
@@ -180,7 +181,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         keyword_allowlist = _list(env, "KEYWORD_ALLOWLIST")
         if not keyword_allowlist:
             raise ConfigError("DRAFTBOX_ALLOW_KEYWORDS=true requires DRAFTBOX_KEYWORD_ALLOWLIST")
-        if any(not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", word) for word in keyword_allowlist):
+        if any(not KEYWORD_RE.fullmatch(word) for word in keyword_allowlist):
             raise ConfigError("DRAFTBOX_KEYWORD_ALLOWLIST entries must be lowercase atoms")
         if len(set(keyword_allowlist)) != len(keyword_allowlist):
             raise ConfigError("DRAFTBOX_KEYWORD_ALLOWLIST entries must be unique")

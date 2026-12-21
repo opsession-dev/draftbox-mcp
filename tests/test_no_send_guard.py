@@ -94,6 +94,36 @@ def test_deleted_flag_only_used_for_move_fallback():
                 )
 
 
+def test_keyword_store_is_allowlist_only():
+    tree = ast.parse((SRC / "imap.py").read_text())
+    method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "set_keyword")
+    calls = [
+        n
+        for n in ast.walk(method)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr in {"add_flags", "remove_flags"}
+    ]
+    assert {n.func.attr for n in calls} == {"add_flags", "remove_flags"} and len(calls) == 2
+    for call in calls:
+        assert isinstance(call.args[1], ast.List) and len(call.args[1].elts) == 1
+        encoded = call.args[1].elts[0]
+        assert isinstance(encoded, ast.Call) and isinstance(encoded.func, ast.Attribute)
+        assert encoded.func.attr == "encode" and isinstance(encoded.func.value, ast.Name)
+        assert encoded.func.value.id == "keyword" and encoded.args[0].value == "ascii"
+    allowlist_check = next(
+        node.lineno
+        for node in ast.walk(method)
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "keyword"
+    )
+    select_call = next(
+        node.lineno
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "select_folder"
+    )
+    assert allowlist_check < select_call
+
+
 def test_only_one_append_call_site():
     calls = []
     for path, tree in _modules():

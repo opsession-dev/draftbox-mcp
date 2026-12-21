@@ -16,6 +16,7 @@ from draftbox_mcp.server import create_server
 pytestmark = pytest.mark.integration
 
 ORGANIZE = {"allow_organize": "true", "organize_targets": "Immobilien/*"}
+KEYWORDS = {"allow_keywords": "true", "keyword_allowlist": "processed,follow-up"}
 
 
 def text_of(result) -> str:
@@ -47,6 +48,22 @@ async def test_tools_only_when_enabled(setup):
         names = {t.name for t in (await client.list_tools()).tools}
     assert {"create_mailbox", "move_messages"} <= names
     assert not any(w in n for n in names for w in ("send", "delete", "rename"))
+
+
+async def test_keywords_write_only_user_keyword_and_preserve_seen(setup, admin):
+    admin.append("INBOX", make_mail(subject="keyword test"))
+    uid = uids_in(admin, "INBOX")[0]
+    server, audit = setup(**KEYWORDS)
+    async with Client(server) as client:
+        result = await client.call_tool("set_keyword", {"uid": uid, "keyword": "processed"})
+        assert not result.is_error, text_of(result)
+        result = await client.call_tool("set_keyword", {"uid": uid, "keyword": "processed", "enabled": False})
+        assert not result.is_error, text_of(result)
+    admin.select_folder("INBOX", readonly=True)
+    flags = admin.fetch([uid], [b"FLAGS"])[uid][b"FLAGS"]
+    assert b"\\Seen" not in flags and b"processed" not in flags
+    outcomes = [json.loads(line)["outcome"] for line in audit.getvalue().splitlines()]
+    assert outcomes == ["ok", "ok"]
 
 
 async def test_create_mailbox_rules(setup, admin):

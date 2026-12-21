@@ -67,6 +67,25 @@ def test_keyword_requires_permanent_keyword_support():
         store.set_keyword("INBOX", 12, "processed")
 
 
+@pytest.mark.parametrize("mailbox", ["Trash", "INBOX.Spam", "Drafts", "Sent"])
+def test_keyword_refuses_protected_mailboxes(mailbox):
+    store = store_with(FakeClient())
+    with pytest.raises(MailStoreError, match="protected"):
+        store.set_keyword(mailbox, 12, "processed")
+
+
+def test_constructor_rejects_system_flags():
+    with pytest.raises(ValueError, match="lowercase keyword atoms"):
+        MailStore(
+            ImapSettings("imap.example", 993, "user", "secret", "ssl", 10),
+            readable_patterns=("*",),
+            drafts_mailbox=None,
+            max_fetch_bytes=1000,
+            max_results=50,
+            keyword_allowlist=("\\Deleted",),
+        )
+
+
 def test_keyword_requires_existing_message():
     store = store_with(FakeClient())
     with pytest.raises(MailStoreError, match="not found"):
