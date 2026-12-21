@@ -313,9 +313,7 @@ def _reject_unknown_arguments(server: MCPServer, audit: AuditLog) -> Callable[..
 
 
 def _register_keyword_tool(server: MCPServer, store: MailStore, run: Any, ok: Any) -> None:
-    write = ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-    )
+    write = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 
     @server.tool(annotations=write)
     async def set_keyword(

@@ -12,7 +12,6 @@ SRC = Path(__file__).parent.parent / "src" / "draftbox_mcp"
 FORBIDDEN_IMPORTS = {"smtplib", "aiosmtplib", "smtpd", "aiosmtpd", "subprocess", "requests", "httpx", "urllib"}
 # IMAPClient methods that must never be used anywhere.
 FORBIDDEN_CALLS = {
-    "remove_flags",
     "set_flags",
     "add_gmail_labels",
     "set_gmail_labels",
@@ -34,7 +33,8 @@ RESTRICTED_CALLS = {
     "subscribe_folder": {"create_mailbox"},
     "move": {"move_messages"},
     "copy": {"move_messages"},
-    "add_flags": {"move_messages"},
+    "add_flags": {"move_messages", "set_keyword"},
+    "remove_flags": {"set_keyword"},
     "uid_expunge": {"move_messages"},
 }
 
