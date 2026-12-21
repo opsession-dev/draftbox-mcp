@@ -10,6 +10,9 @@ report anything that lets an agent (or the content of an e-mail) do one of these
 - bypass the bearer-token authentication,
 - use a tool outside its token's scope (for example, a `read` token that writes a draft or moves mail).
 
+Note: `read_attachment` (opt-in) returns attachment bytes as base64. Only the
+filename is fenced; PDFs and images can carry injected instructions too.
+
 Note: the structured copy of read results (`structuredContent`) is marked
 `untrusted: true` but is not wrapped in the untrusted-content fence. Clients must
 handle it as third-party input.

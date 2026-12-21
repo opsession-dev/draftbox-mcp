@@ -140,6 +140,54 @@ class ParsedMessage:
     truncated: bool = False
 
 
+# Only formats that are not executed or rendered as markup. No SVG (XML with scripts).
+ATTACHMENT_TYPES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"})
+
+
+def extract_links(raw: bytes) -> list[str]:
+    """Extract unique HTTP(S) hrefs from HTML message parts without following them."""
+
+    class LinkParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.links: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag.lower() != "a" or len(self.links) >= 200:
+                return
+            href = strip_invisible(next((value for key, value in attrs if key.lower() == "href" and value), ""))
+            href = re.sub(r"[\x00-\x20\x7f]", "", href)
+            if href.lower().startswith(("http://", "https://")) and len(href) <= 2048 and href not in self.links:
+                self.links.append(href)
+
+    parser = LinkParser()
+    try:
+        msg = parse_message(raw)
+        for part in msg.walk():
+            if part.get_content_type() == "text/html":
+                parser.feed(_part_text(part))
+    except Exception:
+        return []
+    return parser.links
+
+
+def extract_attachment(raw: bytes, index: int, max_bytes: int) -> tuple[str, str, bytes]:
+    """Return one bounded PDF or raster image attachment by 1-based position."""
+    msg = parse_message(raw)
+    attachments = list(msg.iter_attachments())
+    if index < 1 or index > len(attachments):
+        raise ValueError("attachment index not found")
+    part = attachments[index - 1]
+    content_type = part.get_content_type().lower()
+    if content_type not in ATTACHMENT_TYPES:
+        raise ValueError("attachment type is not allowed (only PDF, PNG, JPEG, GIF, WebP)")
+    payload = part.get_payload(decode=True) or b""
+    if len(payload) > max_bytes:
+        raise ValueError("attachment exceeds configured size limit")
+    filename = re.sub(r"[\x00-\x1f\x7f]", "", strip_invisible(part.get_filename() or "(unnamed)"))[:255]
+    return filename, content_type, payload
+
+
 def parse_message(raw: bytes) -> EmailMessage:
     return BytesParser(policy=policy.default).parsebytes(raw)  # type: ignore[return-value]
 

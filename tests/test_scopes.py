@@ -278,6 +278,7 @@ def test_scope_mapping_is_pinned():
         "list_mailboxes": "read",
         "list_messages": "read",
         "read_message": "read",
+        "read_attachment": "read",
         "create_reply_draft": "draft",
         "create_draft": "draft",
         "create_mailbox": "organize",

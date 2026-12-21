@@ -5,7 +5,7 @@ gets a ``read`` token and never sees the draft or organize tools.
 
 Scopes:
 
-- ``read``: ``list_mailboxes``, ``list_messages``, ``read_message``
+- ``read``: ``list_mailboxes``, ``list_messages``, ``read_message``, ``read_attachment``
 - ``draft``: ``read`` plus ``create_reply_draft`` and ``create_draft``
 - ``organize``: ``read`` plus ``create_mailbox`` and ``move_messages``
 - ``all``: everything the server has enabled
@@ -40,6 +40,7 @@ TOOL_SCOPES: Mapping[str, str] = {
     "list_mailboxes": READ,
     "list_messages": READ,
     "read_message": READ,
+    "read_attachment": READ,
     "create_reply_draft": DRAFT,
     "create_draft": DRAFT,
     "create_mailbox": ORGANIZE,
