@@ -325,12 +325,12 @@ def create_server(
             )
             text = render_message(uid, mailbox, parsed, fetch_truncated)
             if include_links:
-                data.links = extract_links(raw)
-                data.links_complete = not fetch_truncated
+                data.links, complete = extract_links(raw)
+                data.links_complete = complete and not fetch_truncated
                 if data.links:
                     text += "\n\nHTTP(S) link targets (untrusted; not opened):\n" + "\n".join(data.links)
-                if fetch_truncated:
-                    text += "\n(Message was truncated at the fetch limit; links after the cut are missing.)"
+                if not data.links_complete:
+                    text += "\n(Link list incomplete: message cut at the fetch limit, unparsable, or too many links.)"
             return text, data
 
         rendered, data = await run("read_message", work, mailbox=mailbox, uid=uid)

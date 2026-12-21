@@ -144,21 +144,43 @@ class ParsedMessage:
 ATTACHMENT_TYPES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
-def extract_links(raw: bytes) -> list[str]:
-    """Extract unique HTTP(S) hrefs from HTML message parts without following them."""
+MAX_LINKS = 200
+
+
+def extract_links(raw: bytes) -> tuple[list[str], bool]:
+    """Extract unique HTTP(S) hrefs from HTML parts without following them.
+
+    Returns the links and whether the list is complete (false after a parse
+    error or when more than ``MAX_LINKS`` distinct links were found).
+    """
 
     class LinkParser(HTMLParser):
         def __init__(self) -> None:
             super().__init__(convert_charrefs=True)
             self.links: list[str] = []
+            self.capped = False
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-            if tag.lower() != "a" or len(self.links) >= 200:
+            if tag.lower() != "a":
                 return
             href = strip_invisible(next((value for key, value in attrs if key.lower() == "href" and value), ""))
-            href = re.sub(r"[\x00-\x20\x7f]", "", href)
-            if href.lower().startswith(("http://", "https://")) and len(href) <= 2048 and href not in self.links:
-                self.links.append(href)
+            # Like a browser (WHATWG URL): trim C0 controls and spaces at the ends,
+            # drop tabs and newlines anywhere, keep interior spaces.
+            href = re.sub(
+                r"[\t\n\r]",
+                "",
+                href.strip(
+                    "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f"
+                    "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f \t\n\r"
+                ),
+            )
+            href = re.sub(r"[\x00-\x1f\x7f]", "", href)
+            if not href.lower().startswith(("http://", "https://")) or len(href) > 2048 or href in self.links:
+                return
+            if len(self.links) >= MAX_LINKS:
+                self.capped = True
+                return
+            self.links.append(href)
 
     parser = LinkParser()
     try:
@@ -167,8 +189,8 @@ def extract_links(raw: bytes) -> list[str]:
             if part.get_content_type() == "text/html":
                 parser.feed(_part_text(part))
     except Exception:
-        return []
-    return parser.links
+        return parser.links, False
+    return parser.links, not parser.capped
 
 
 def extract_attachment(raw: bytes, index: int, max_bytes: int) -> tuple[str, str, bytes]:
