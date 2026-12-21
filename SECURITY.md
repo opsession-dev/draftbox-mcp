@@ -10,6 +10,10 @@ report anything that lets an agent (or the content of an e-mail) do one of these
 - bypass the bearer-token authentication,
 - use a tool outside its token's scope (for example, a `read` token that writes a draft or moves mail).
 
+Note: the structured copy of read results (`structuredContent`) is marked
+`untrusted: true` but is not wrapped in the untrusted-content fence. Clients must
+handle it as third-party input.
+
 **Do not open a public issue.** Use GitHub's
 [private vulnerability reporting](https://github.com/opsession-dev/draftbox-mcp/security/advisories/new).
 
