@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 from typing import Any
+
+from .tokens import TokenRegistry
 
 HEALTH_PATH = "/healthz"
 
 
 class BearerAuthMiddleware:
-    """Reject every HTTP request without ``Authorization: Bearer <token>``.
+    """Reject every HTTP request without ``Authorization: Bearer <token>`` of a known client.
 
     ``/healthz`` is answered without authentication and reveals nothing but "ok".
-    Lifespan and other non-HTTP scopes are passed through unchanged.
+    Lifespan and other non-HTTP scopes are passed through unchanged. Which tools a
+    client may use is enforced one layer further in, by the MCP server.
     """
 
-    def __init__(self, app: Any, token: str) -> None:
-        if not token:
-            raise ValueError("token must not be empty")
+    def __init__(self, app: Any, tokens: TokenRegistry) -> None:
         self.app = app
-        self._expected = f"Bearer {token}".encode()
+        self._tokens = tokens
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] == "websocket":
@@ -37,7 +37,7 @@ class BearerAuthMiddleware:
             if name.lower() == b"authorization":
                 provided = value
                 break
-        if not hmac.compare_digest(provided, self._expected):
+        if self._tokens.lookup(provided) is None:
             body = json.dumps({"error": "unauthorized"}).encode()
             await _respond(send, 401, body, extra_headers=[(b"www-authenticate", b'Bearer realm="draftbox"')])
             return

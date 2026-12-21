@@ -89,6 +89,20 @@ class MessageSummary:
 
 
 @dataclass(frozen=True)
+class MessageList:
+    """One page of ``list_messages``.
+
+    ``uidvalidity``/``uidnext`` are ``None`` if the server did not report them.
+    A changed ``uidvalidity`` means all previously seen UIDs of the mailbox are void.
+    """
+
+    messages: list[MessageSummary]
+    total: int
+    uidvalidity: int | None
+    uidnext: int | None
+
+
+@dataclass(frozen=True)
 class SearchFilter:
     unread_only: bool = False
     since: date | None = None
@@ -238,8 +252,13 @@ class MailStore:
         uid_min: int | None = None,
         uid_max: int | None = None,
         order: str = "newest",
-    ) -> tuple[list[MessageSummary], int, int, int]:
-        """Return the newest matching messages (newest first) and the total match count."""
+    ) -> MessageList:
+        """Return up to ``limit`` matching messages in ``order`` and the total match count.
+
+        ``uid_min``/``uid_max`` restrict the result to that UID range (both inclusive).
+        Page through a mailbox with ``uid_max = min(uid) - 1`` (newest first) or poll
+        for new mail with ``uid_min = uidnext`` of the previous call.
+        """
         if uid_min is not None and (not isinstance(uid_min, int) or isinstance(uid_min, bool) or uid_min < 1):
             raise MailStoreError("uid_min must be a positive integer")
         if uid_max is not None and (not isinstance(uid_max, int) or isinstance(uid_max, bool) or uid_max < 1):
@@ -252,15 +271,19 @@ class MailStore:
         criteria, charset = build_search_criteria(flt)
         with self._connect() as client:
             status = self._examine(client, mailbox)
-            validity = int(status.get(b"UIDVALIDITY", status.get("UIDVALIDITY", 0)) or 0)
-            next_uid = int(status.get(b"UIDNEXT", status.get("UIDNEXT", 0)) or 0)
+            validity = _status_int(status, b"UIDVALIDITY")
+            next_uid = _status_int(status, b"UIDNEXT")
+            lowest, highest = uid_min or 1, uid_max
             if uid_min is not None or uid_max is not None:
-                criteria += ["UID", f"{uid_min or 1}:{uid_max or '*'}"]
-            uids = sorted(client.search(criteria, charset=charset), reverse=order == "newest")
+                criteria += ["UID", f"{lowest}:{highest or '*'}"]
+            uids = client.search(criteria, charset=charset)
+            # "n:*" always includes the highest UID, even if it is below n (RFC 3501 6.4.8).
+            uids = [u for u in uids if u >= lowest and (highest is None or u <= highest)]
+            uids.sort(reverse=order == "newest")
             total = len(uids)
             selected = uids[:limit]
             if not selected:
-                return [], total, validity, next_uid
+                return MessageList([], total, validity, next_uid)
             data = client.fetch(selected, [_LIST_HEADER_FIELDS, b"FLAGS", b"RFC822.SIZE"])
         parser = BytesHeaderParser(policy=policy.default)
         out = []
@@ -281,7 +304,7 @@ class MailStore:
                     size=int(item.get(b"RFC822.SIZE", 0) or 0),
                 )
             )
-        return out, total, validity, next_uid
+        return MessageList(out, total, validity, next_uid)
 
     def fetch_raw(self, mailbox: str, uid: int) -> tuple[bytes, bool]:
         """Fetch a full message without marking it as read.
@@ -431,3 +454,12 @@ def _safe_logout(client: IMAPClient) -> None:
     except Exception:
         with contextlib.suppress(Exception):
             client.shutdown()
+
+
+def _status_int(status: dict, key: bytes) -> int | None:
+    value = status.get(key, status.get(key.decode()))
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None

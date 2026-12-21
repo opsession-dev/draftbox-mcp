@@ -140,6 +140,10 @@ class ParsedMessage:
     truncated: bool = False
 
 
+# Only formats that are not executed or rendered as markup. No SVG (XML with scripts).
+ATTACHMENT_TYPES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp"})
+
+
 def extract_links(raw: bytes) -> list[str]:
     """Extract unique HTTP(S) hrefs from HTML message parts without following them."""
 
@@ -149,10 +153,11 @@ def extract_links(raw: bytes) -> list[str]:
             self.links: list[str] = []
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-            if tag.lower() != "a":
+            if tag.lower() != "a" or len(self.links) >= 200:
                 return
-            href = next((value for key, value in attrs if key.lower() == "href" and value), "")
-            if href.startswith(("http://", "https://")) and len(href) <= 2048 and href not in self.links:
+            href = strip_invisible(next((value for key, value in attrs if key.lower() == "href" and value), ""))
+            href = re.sub(r"[\x00-\x20\x7f]", "", href)
+            if href.lower().startswith(("http://", "https://")) and len(href) <= 2048 and href not in self.links:
                 self.links.append(href)
 
     parser = LinkParser()
@@ -167,19 +172,19 @@ def extract_links(raw: bytes) -> list[str]:
 
 
 def extract_attachment(raw: bytes, index: int, max_bytes: int) -> tuple[str, str, bytes]:
-    """Return one bounded PDF/image attachment by 1-based position."""
+    """Return one bounded PDF or raster image attachment by 1-based position."""
     msg = parse_message(raw)
     attachments = list(msg.iter_attachments())
     if index < 1 or index > len(attachments):
         raise ValueError("attachment index not found")
     part = attachments[index - 1]
     content_type = part.get_content_type().lower()
-    if content_type != "application/pdf" and not content_type.startswith("image/"):
-        raise ValueError("attachment type is not allowed")
+    if content_type not in ATTACHMENT_TYPES:
+        raise ValueError("attachment type is not allowed (only PDF, PNG, JPEG, GIF, WebP)")
     payload = part.get_payload(decode=True) or b""
     if len(payload) > max_bytes:
         raise ValueError("attachment exceeds configured size limit")
-    filename = re.sub(r"[\x00-\x1f\x7f]", "", part.get_filename() or "(unnamed)")[:255]
+    filename = re.sub(r"[\x00-\x1f\x7f]", "", strip_invisible(part.get_filename() or "(unnamed)"))[:255]
     return filename, content_type, payload
 
 

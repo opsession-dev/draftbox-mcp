@@ -1,7 +1,8 @@
 """Append-only audit log of every tool call.
 
 One JSON object per line. Message bodies and subjects are never logged, only
-metadata (tool, mailbox, uid, recipients, outcome).
+metadata (client, tool, mailbox, uid, recipients, outcome). The client is the
+name of the token's owner, never the token itself.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import sys
 import threading
 from datetime import UTC, datetime
 from typing import Any
+
+from .tokens import current_client
 
 
 class AuditLog:
@@ -24,10 +27,12 @@ class AuditLog:
         entry = {
             "ts": datetime.now(UTC).isoformat(timespec="seconds"),
             "event": "tool_call",
+            "client": client.name if (client := current_client.get()) else None,
             "tool": tool,
             "outcome": outcome,
-            **{k: v for k, v in fields.items() if v is not None},
+            **fields,
         }
+        entry = {k: v for k, v in entry.items() if v is not None}
         line = json.dumps(entry, ensure_ascii=False, default=str)
         with self._lock:
             try:

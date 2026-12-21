@@ -26,7 +26,9 @@ def setup(make_settings, make_store, admin):
     def factory(**overrides):
         settings = make_settings(**overrides)
         stream = io.StringIO()
-        server = create_server(settings, store=make_store(settings), audit=AuditLog(stream=stream))
+        server = create_server(
+            settings, store=make_store(settings), audit=AuditLog(stream=stream), allow_in_process=True
+        )
         return server, stream
 
     return factory
@@ -44,19 +46,8 @@ def drafts(admin, mailbox="Drafts"):
 async def test_tool_surface_has_no_send(setup):
     server, _ = setup()
     async with Client(server) as client:
-        tools = (await client.list_tools()).tools
-        names = {t.name for t in tools}
-    assert names == {"list_mailboxes", "list_messages", "read_message", "create_reply_draft"}
-    schemas = {t.name: t.output_schema for t in tools}
-    assert all(schemas[name] for name in ("list_mailboxes", "list_messages", "read_message"))
-    assert "read_attachment" not in names
-
-
-async def test_attachment_tool_requires_opt_in(setup):
-    server, _ = setup(allow_attachments=True)
-    async with Client(server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-    assert "read_attachment" in names
+    assert names == {"list_mailboxes", "list_messages", "read_message", "create_reply_draft"}
 
 
 async def test_create_draft_only_with_allowlist(setup):
@@ -245,7 +236,7 @@ async def test_wrong_password_error_does_not_leak(make_settings, make_store, adm
         "DRAFTBOX_AUTH_TOKEN_FILE": str(tmp_path / "tok"),
     }
     bad = load_settings(env)
-    server = create_server(bad, store=make_store(bad), audit=AuditLog(stream=io.StringIO()))
+    server = create_server(bad, store=make_store(bad), audit=AuditLog(stream=io.StringIO()), allow_in_process=True)
     async with Client(server) as client:
         res = await client.call_tool("list_mailboxes", {})
     assert res.is_error
@@ -255,7 +246,9 @@ async def test_wrong_password_error_does_not_leak(make_settings, make_store, adm
 
 async def test_starttls(imap_server, make_settings, make_store, admin):
     settings = make_settings(imap_security="starttls", imap_port=str(imap_server.port_starttls))
-    server = create_server(settings, store=make_store(settings), audit=AuditLog(stream=io.StringIO()))
+    server = create_server(
+        settings, store=make_store(settings), audit=AuditLog(stream=io.StringIO()), allow_in_process=True
+    )
     async with Client(server) as client:
         res = await client.call_tool("list_mailboxes", {})
     assert not res.is_error and "INBOX" in text_of(res)

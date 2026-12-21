@@ -27,7 +27,9 @@ def setup(make_settings, make_store, admin):
     def factory(**overrides):
         settings = make_settings(**overrides)
         stream = io.StringIO()
-        return create_server(settings, store=make_store(settings), audit=AuditLog(stream=stream)), stream
+        return create_server(
+            settings, store=make_store(settings), audit=AuditLog(stream=stream), allow_in_process=True
+        ), stream
 
     return factory
 
