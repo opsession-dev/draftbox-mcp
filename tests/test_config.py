@@ -13,6 +13,7 @@ def test_minimal_config(base_env):
     assert s.readable_mailboxes == ("*",)
     assert "me@example.com" in s.own_addresses
     assert not s.new_draft_allowlist.enabled
+    assert not s.allow_attachments and s.max_attachment_bytes == 10 * 1024 * 1024
 
 
 def test_secrets_not_in_repr(base_env):

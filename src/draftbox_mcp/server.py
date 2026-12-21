@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import date
@@ -19,7 +21,14 @@ from . import __version__
 from .audit import AuditLog
 from .auth import BearerAuthMiddleware
 from .config import Settings
-from .content import extract_readable, fence_untrusted, render_message, strip_invisible
+from .content import (
+    extract_attachment,
+    extract_links,
+    extract_readable,
+    fence_untrusted,
+    render_message,
+    strip_invisible,
+)
 from .drafts import DraftError, DraftPolicy, build_new, build_reply
 from .imap import MailStore, MailStoreError, SearchFilter
 
@@ -74,6 +83,7 @@ class ReadMessageOutput(BaseModel):
     truncated: bool
     hidden_content_removed: bool
     attachments: list[AttachmentRecord]
+    links: list[str]
     untrusted: bool
 
 
@@ -271,6 +281,7 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
     async def read_message(
         uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
         mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
+        include_links: Annotated[bool, Field(description="Include HTTP(S) link targets from HTML")] = False,
     ) -> ReadMessageOutput:
         """Read one message (headers, text body, attachment names). Does not mark it as read."""
 
@@ -292,7 +303,10 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
                     for i, a in enumerate(parsed.attachments, 1)
                 ],
                 "untrusted": True,
+                "links": extract_links(raw) if include_links else [],
             }
+            if include_links and data["links"]:
+                text += "\nHTTP(S) link targets (untrusted; not opened):\n" + "\n".join(data["links"])
             return text, data
 
         rendered, structured = await run("read_message", work, mailbox=mailbox, uid=uid)
@@ -300,6 +314,38 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
         return CallToolResult(
             content=[TextContent(type="text", text=fence_untrusted(rendered))], structured_content=structured
         )
+
+    if settings.allow_attachments:
+
+        @server.tool(annotations=READ_ONLY)
+        async def read_attachment(
+            uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
+            index: Annotated[int, Field(ge=1, description="1-based attachment index from read_message")],
+            mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
+        ) -> str:
+            """Return a bounded PDF/image attachment as base64; never follows embedded links."""
+
+            def work() -> tuple[str, str, bytes]:
+                raw, _ = store.fetch_raw(mailbox, uid)
+                try:
+                    return extract_attachment(raw, index, settings.max_attachment_bytes)
+                except ValueError as exc:
+                    raise ToolError(str(exc)) from exc
+
+            filename, content_type, payload = await run("read_attachment", work, mailbox=mailbox, uid=uid, index=index)
+            ok(
+                "read_attachment",
+                mailbox=mailbox,
+                uid=uid,
+                index=index,
+                filename_sha256=hashlib.sha256(filename.encode()).hexdigest(),
+                size=len(payload),
+            )
+            encoded = base64.b64encode(payload).decode("ascii")
+            return (
+                f"Attachment {index}: {fence_untrusted(filename)}\nContent-Type: {content_type}\n"
+                f"Size: {len(payload)}\nBase64: {encoded}"
+            )
 
     @server.tool(annotations=WRITES_DRAFT)
     async def create_reply_draft(

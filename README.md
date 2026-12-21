@@ -57,6 +57,7 @@ draftbox enforces the rules in code and infrastructure:
 | `list_mailboxes` | Lists the folders the agent may read, with versioned structured content for programmatic clients. |
 | `list_messages` | Lists or searches messages. Structured content includes versioned fields. Optional `uid_min`/`uid_max` and `order` support bounded paging; results include `UIDVALIDITY` and `UIDNEXT`. Filters: `unread_only`, `since`, `before`, `from_contains`, `subject_contains`, `text_contains`. |
 | `read_message` | Reads one message: headers, text body (HTML converted to text) and attachment names and sizes. Structured content has `untrusted: true`; message strings remain untrusted. |
+| `read_attachment` | Opt-in (`DRAFTBOX_ALLOW_ATTACHMENTS`). Returns only bounded PDFs/images as base64; no content is opened or executed. |
 | `create_reply_draft` | Saves a reply as a draft. Parameters: `uid`, `body`, `mailbox`, `reply_all`, `quote_original`. Takes no recipient parameters. |
 | `create_draft` | Only present when an allowlist is configured. Saves a new mail as a draft to allowlisted recipients. |
 | `create_mailbox` | Opt-in (`DRAFTBOX_ALLOW_ORGANIZE`). Creates a folder inside the allowed organize area. |
@@ -142,6 +143,8 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_MAX_MESSAGE_CHARS` | `50000` | Body length returned by `read_message` |
 | `DRAFTBOX_MAX_FETCH_BYTES` | `10485760` | Larger messages are fetched partially |
 | `DRAFTBOX_MAX_RESULTS` | `50` | Upper bound for `list_messages` |
+| `DRAFTBOX_ALLOW_ATTACHMENTS` | `false` | Exposes `read_attachment` for PDFs and images |
+| `DRAFTBOX_MAX_ATTACHMENT_BYTES` | `10485760` | Maximum decoded attachment size |
 | `DRAFTBOX_MAX_RECIPIENTS` | `20` | Per draft |
 | `DRAFTBOX_AUDIT_LOG_FILE` | *(stderr only)* | Additional JSON-lines audit file |
 

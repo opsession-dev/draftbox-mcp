@@ -63,6 +63,8 @@ class Settings:
     max_fetch_bytes: int
     max_results: int
     max_recipients: int
+    allow_attachments: bool
+    max_attachment_bytes: int
     audit_log_file: str | None
 
 
@@ -199,5 +201,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         max_fetch_bytes=_int(env, "MAX_FETCH_BYTES", 10 * 1024 * 1024),
         max_results=_int(env, "MAX_RESULTS", 50),
         max_recipients=_int(env, "MAX_RECIPIENTS", 20),
+        allow_attachments=_bool(env, "ALLOW_ATTACHMENTS", False),
+        max_attachment_bytes=_int(env, "MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024),
         audit_log_file=_get(env, "AUDIT_LOG_FILE"),
     )

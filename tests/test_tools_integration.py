@@ -49,6 +49,14 @@ async def test_tool_surface_has_no_send(setup):
     assert names == {"list_mailboxes", "list_messages", "read_message", "create_reply_draft"}
     schemas = {t.name: t.output_schema for t in tools}
     assert all(schemas[name] for name in ("list_mailboxes", "list_messages", "read_message"))
+    assert "read_attachment" not in names
+
+
+async def test_attachment_tool_requires_opt_in(setup):
+    server, _ = setup(allow_attachments=True)
+    async with Client(server) as client:
+        names = {t.name for t in (await client.list_tools()).tools}
+    assert "read_attachment" in names
 
 
 async def test_create_draft_only_with_allowlist(setup):
