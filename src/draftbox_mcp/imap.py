@@ -210,10 +210,10 @@ class MailStore:
         if not self.is_readable(mailbox):
             raise MailStoreError(f"mailbox {mailbox!r} is not readable (see DRAFTBOX_READABLE_MAILBOXES)")
 
-    def _examine(self, client: IMAPClient, mailbox: str) -> None:
+    def _examine(self, client: IMAPClient, mailbox: str) -> dict:
         self._require_readable(mailbox)
         try:
-            client.select_folder(mailbox, readonly=True)
+            return client.select_folder(mailbox, readonly=True)
         except IMAPClientError as exc:
             raise MailStoreError(f"mailbox {mailbox!r} does not exist or cannot be opened") from exc
 
@@ -229,17 +229,38 @@ class MailStore:
                 result.append(MailboxInfo(name, tuple(_flag_str(f) for f in flags)))
         return sorted(result, key=lambda m: (m.name != "INBOX", m.name.lower()))
 
-    def list_messages(self, mailbox: str, flt: SearchFilter, limit: int) -> tuple[list[MessageSummary], int]:
+    def list_messages(
+        self,
+        mailbox: str,
+        flt: SearchFilter,
+        limit: int,
+        *,
+        uid_min: int | None = None,
+        uid_max: int | None = None,
+        order: str = "newest",
+    ) -> tuple[list[MessageSummary], int, int, int]:
         """Return the newest matching messages (newest first) and the total match count."""
+        if uid_min is not None and (not isinstance(uid_min, int) or isinstance(uid_min, bool) or uid_min < 1):
+            raise MailStoreError("uid_min must be a positive integer")
+        if uid_max is not None and (not isinstance(uid_max, int) or isinstance(uid_max, bool) or uid_max < 1):
+            raise MailStoreError("uid_max must be a positive integer")
+        if uid_min is not None and uid_max is not None and uid_min > uid_max:
+            raise MailStoreError("uid_min must be less than or equal to uid_max")
+        if order not in {"newest", "oldest"}:
+            raise MailStoreError("order must be newest or oldest")
         limit = max(1, min(limit, self.max_results))
         criteria, charset = build_search_criteria(flt)
         with self._connect() as client:
-            self._examine(client, mailbox)
-            uids = sorted(client.search(criteria, charset=charset), reverse=True)
+            status = self._examine(client, mailbox)
+            validity = int(status.get(b"UIDVALIDITY", status.get("UIDVALIDITY", 0)) or 0)
+            next_uid = int(status.get(b"UIDNEXT", status.get("UIDNEXT", 0)) or 0)
+            if uid_min is not None or uid_max is not None:
+                criteria += ["UID", f"{uid_min or 1}:{uid_max or '*'}"]
+            uids = sorted(client.search(criteria, charset=charset), reverse=order == "newest")
             total = len(uids)
             selected = uids[:limit]
             if not selected:
-                return [], total
+                return [], total, validity, next_uid
             data = client.fetch(selected, [_LIST_HEADER_FIELDS, b"FLAGS", b"RFC822.SIZE"])
         parser = BytesHeaderParser(policy=policy.default)
         out = []
@@ -260,7 +281,7 @@ class MailStore:
                     size=int(item.get(b"RFC822.SIZE", 0) or 0),
                 )
             )
-        return out, total
+        return out, total, validity, next_uid
 
     def fetch_raw(self, mailbox: str, uid: int) -> tuple[bytes, bool]:
         """Fetch a full message without marking it as read.
