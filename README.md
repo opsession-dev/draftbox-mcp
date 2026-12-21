@@ -54,9 +54,9 @@ draftbox enforces the rules in code and infrastructure:
 
 | Tool | Description |
 |---|---|
-| `list_mailboxes` | Lists the folders the agent may read. |
-| `list_messages` | Lists or searches messages. Optional `uid_min`/`uid_max` and `order` support bounded paging; results include `UIDVALIDITY` and `UIDNEXT`. Filters: `unread_only`, `since`, `before`, `from_contains`, `subject_contains`, `text_contains`. |
-| `read_message` | Reads one message: headers, text body (HTML converted to text) and attachment names and sizes. |
+| `list_mailboxes` | Lists the folders the agent may read, with versioned structured content for programmatic clients. |
+| `list_messages` | Lists or searches messages. Structured content includes versioned fields. Optional `uid_min`/`uid_max` and `order` support bounded paging; results include `UIDVALIDITY` and `UIDNEXT`. Filters: `unread_only`, `since`, `before`, `from_contains`, `subject_contains`, `text_contains`. |
+| `read_message` | Reads one message: headers, text body (HTML converted to text) and attachment names and sizes. Structured content has `untrusted: true`; message strings remain untrusted. |
 | `create_reply_draft` | Saves a reply as a draft. Parameters: `uid`, `body`, `mailbox`, `reply_all`, `quote_original`. Takes no recipient parameters. |
 | `create_draft` | Only present when an allowlist is configured. Saves a new mail as a draft to allowlisted recipients. |
 | `create_mailbox` | Opt-in (`DRAFTBOX_ALLOW_ORGANIZE`). Creates a folder inside the allowed organize area. |

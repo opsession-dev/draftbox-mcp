@@ -44,8 +44,11 @@ def drafts(admin, mailbox="Drafts"):
 async def test_tool_surface_has_no_send(setup):
     server, _ = setup()
     async with Client(server) as client:
-        names = {t.name for t in (await client.list_tools()).tools}
+        tools = (await client.list_tools()).tools
+        names = {t.name for t in tools}
     assert names == {"list_mailboxes", "list_messages", "read_message", "create_reply_draft"}
+    schemas = {t.name: t.output_schema for t in tools}
+    assert all(schemas[name] for name in ("list_mailboxes", "list_messages", "read_message"))
 
 
 async def test_create_draft_only_with_allowlist(setup):
