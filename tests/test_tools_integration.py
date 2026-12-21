@@ -48,6 +48,7 @@ async def test_tool_surface_has_no_send(setup):
     async with Client(server) as client:
         names = {t.name for t in (await client.list_tools()).tools}
     assert names == {"list_mailboxes", "list_messages", "read_message", "create_reply_draft"}
+    assert "set_keyword" not in names
 
 
 async def test_create_draft_only_with_allowlist(setup):

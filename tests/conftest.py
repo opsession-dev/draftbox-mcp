@@ -115,6 +115,7 @@ def make_store(imap_server: dovecot.Dovecot) -> Callable[[Settings], MailStore]:
             max_fetch_bytes=settings.max_fetch_bytes,
             max_results=settings.max_results,
             organize_patterns=settings.organize_targets,
+            keyword_allowlist=settings.keyword_allowlist,
             ssl_context=ssl.create_default_context(cafile=str(imap_server.cafile)),
         )
 

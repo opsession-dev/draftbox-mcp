@@ -12,7 +12,6 @@ SRC = Path(__file__).parent.parent / "src" / "draftbox_mcp"
 FORBIDDEN_IMPORTS = {"smtplib", "aiosmtplib", "smtpd", "aiosmtpd", "subprocess", "requests", "httpx", "urllib"}
 # IMAPClient methods that must never be used anywhere.
 FORBIDDEN_CALLS = {
-    "remove_flags",
     "set_flags",
     "add_gmail_labels",
     "set_gmail_labels",
@@ -34,7 +33,8 @@ RESTRICTED_CALLS = {
     "subscribe_folder": {"create_mailbox"},
     "move": {"move_messages"},
     "copy": {"move_messages"},
-    "add_flags": {"move_messages"},
+    "add_flags": {"move_messages", "set_keyword"},
+    "remove_flags": {"set_keyword"},
     "uid_expunge": {"move_messages"},
 }
 
@@ -81,12 +81,47 @@ def test_no_forbidden_imap_calls():
 
 def test_deleted_flag_only_used_for_move_fallback():
     for path, tree in _modules():
-        for _func, node in _functions(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_flags":
+        for func, node in _functions(tree):
+            if (
+                func == "move_messages"
+                and isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_flags"
+            ):
                 flags = node.args[1]
                 assert isinstance(flags, ast.List) and [getattr(e, "id", None) for e in flags.elts] == ["DELETED"], (
                     f"{path.name}:{node.lineno} add_flags may only set DELETED"
                 )
+
+
+def test_keyword_store_is_allowlist_only():
+    tree = ast.parse((SRC / "imap.py").read_text())
+    method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "set_keyword")
+    calls = [
+        n
+        for n in ast.walk(method)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr in {"add_flags", "remove_flags"}
+    ]
+    assert {n.func.attr for n in calls} == {"add_flags", "remove_flags"} and len(calls) == 2
+    for call in calls:
+        assert isinstance(call.args[1], ast.List) and len(call.args[1].elts) == 1
+        encoded = call.args[1].elts[0]
+        assert isinstance(encoded, ast.Call) and isinstance(encoded.func, ast.Attribute)
+        assert encoded.func.attr == "encode" and isinstance(encoded.func.value, ast.Name)
+        assert encoded.func.value.id == "keyword" and encoded.args[0].value == "ascii"
+    allowlist_check = next(
+        node.lineno
+        for node in ast.walk(method)
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "keyword"
+    )
+    select_call = next(
+        node.lineno
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "select_folder"
+    )
+    assert allowlist_check < select_call
 
 
 def test_only_one_append_call_site():
@@ -108,8 +143,8 @@ def test_folders_only_opened_readonly():
             if is_call and node.func.attr == "select_folder":
                 ro = {k.arg: k.value for k in node.keywords}.get("readonly")
                 assert isinstance(ro, ast.Constant), f"{path.name}:{node.lineno} readonly must be a literal"
-                assert ro.value is True or func == "move_messages", (
-                    f"{path.name}:{node.lineno} read-write select_folder outside move_messages"
+                assert ro.value is True or func in {"move_messages", "set_keyword"}, (
+                    f"{path.name}:{node.lineno} read-write select_folder outside an explicitly guarded write operation"
                 )
 
 
