@@ -144,7 +144,8 @@ at least 32 characters long. An unexpected file name in the directory stops the
 server, so a typo can't silently grant the wrong scope.
 
 `DRAFTBOX_AUTH_TOKEN_FILE` keeps working and grants all scopes (client name
-`default` in the audit log). When `DRAFTBOX_TOKENS_DIR` is set, the single token is
+`default` in the audit log). Tokens must not contain whitespace; a token file with inner
+spaces or tabs now stops the server at startup (it could never be sent correctly). When `DRAFTBOX_TOKENS_DIR` is set, the single token is
 only loaded if `DRAFTBOX_AUTH_TOKEN_FILE` is set explicitly as well.
 
 ## Configuration

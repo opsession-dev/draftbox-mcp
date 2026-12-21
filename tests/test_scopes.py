@@ -270,3 +270,16 @@ async def test_read_token_reads_and_audit_names_client(make_settings, make_store
     assert not res.is_error and "Scoped read" in res.content[0].text
     entries = [json.loads(line) for line in stream.getvalue().splitlines()]
     assert entries[-1]["client"] == "importer" and entries[-1]["outcome"] == "ok"
+
+
+def test_scope_mapping_is_pinned():
+    # Every change to a tool's scope must show up as a diff here. Writing tools never get "read".
+    assert dict(TOOL_SCOPES) == {
+        "list_mailboxes": "read",
+        "list_messages": "read",
+        "read_message": "read",
+        "create_reply_draft": "draft",
+        "create_draft": "draft",
+        "create_mailbox": "organize",
+        "move_messages": "organize",
+    }
