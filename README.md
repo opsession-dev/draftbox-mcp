@@ -181,8 +181,8 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_TOKENS_DIR` | *(empty)* | Directory with one token file per client, named `<client>.<scope>`. See [One token per client](#one-token-per-client-scopes). |
 | `DRAFTBOX_LISTEN_HOST` | `127.0.0.1` (`0.0.0.0` in the image) | |
 | `DRAFTBOX_LISTEN_PORT` | `8765` | |
-| `DRAFTBOX_ALLOWED_HOSTS` | *(empty)* | Accepted `Host` headers, e.g. `127.0.0.1:8765,draftbox:8765`. Enables DNS-rebinding protection. |
-| `DRAFTBOX_READABLE_MAILBOXES` | `*` | Comma-separated glob patterns, e.g. `INBOX,Archiv/*` |
+| `DRAFTBOX_ALLOWED_HOSTS` | `127.0.0.1:<port>,localhost:<port>,[::1]:<port>` | Accepted `Host` headers; remote deployments must explicitly include trusted client hostnames. |
+| `DRAFTBOX_READABLE_MAILBOXES` | `INBOX` | Comma-separated glob patterns, e.g. `INBOX,Archiv/*` |
 | `DRAFTBOX_ALLOW_ORGANIZE` | `false` | Enables `create_mailbox` and `move_messages` |
 | `DRAFTBOX_ALLOW_KEYWORDS` | `false` | Enables keyword tagging |
 | `DRAFTBOX_KEYWORD_ALLOWLIST` | *(required if enabled)* | Comma-separated lowercase keyword atoms; tagging is refused in Trash, Spam, Drafts and Sent |
@@ -198,6 +198,7 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_MAX_FETCH_BYTES` | `10485760` | Larger messages are fetched partially |
 | `DRAFTBOX_MAX_RESULTS` | `50` | Upper bound for `list_messages` |
 | `DRAFTBOX_MAX_RECIPIENTS` | `20` | Per draft |
+| `DRAFTBOX_REPLY_TO_POLICY` | `warn` | `warn` (use Reply-To with mismatch warning), `reply-to`, or `from-only` |
 | `DRAFTBOX_ALLOW_ATTACHMENTS` | `false` | Enables `read_attachment` |
 | `DRAFTBOX_MAX_ATTACHMENT_BYTES` | `2097152` | Largest attachment `read_attachment` returns (2 MiB). Keep it below `DRAFTBOX_MAX_FETCH_BYTES`. |
 | `DRAFTBOX_AUDIT_LOG_FILE` | *(stderr only)* | Additional JSON-lines audit file |
@@ -224,6 +225,10 @@ close the remaining paths:
 
 stdio transport isn't offered on purpose. With stdio, the agent itself would start the
 server process and could read its credentials.
+
+Release images are keylessly signed. Verify an image with `cosign verify` using issuer
+`https://token.actions.githubusercontent.com` and the GitHub Actions workflow identity
+for this repository.
 
 ## Development
 

@@ -112,6 +112,29 @@ def _quote(original_text: str, date: str, sender: str) -> str:
     return f"\n\n{header}\n{quoted}"
 
 
+def reply_to_mismatch(original_raw: bytes) -> bool:
+    """True if a reply would go somewhere the From domain doesn't explain.
+
+    Uses the same parsing as ``build_reply``: every Reply-To address counts (a
+    hostile second address must not hide behind a matching first one), and a
+    Reply-To without a usable From is a mismatch too.
+    """
+    orig = parse_message(original_raw)
+
+    def hdr(name: str) -> str | None:
+        try:
+            value = orig.get(name)
+        except Exception:
+            return None
+        return str(value) if value is not None else None
+
+    reply_to = addresses_from_headers([hdr("Reply-To")])
+    if not reply_to:
+        return False
+    sender_domains = {a.rsplit("@", 1)[-1] for a in addresses_from_headers([hdr("From")])}
+    return not sender_domains or any(a.rsplit("@", 1)[-1] not in sender_domains for a in reply_to)
+
+
 def build_reply(
     original_raw: bytes,
     body: str,
@@ -119,6 +142,7 @@ def build_reply(
     *,
     reply_all: bool = False,
     quote_original: bool = True,
+    reply_to_policy: str = "reply-to",
 ) -> BuiltDraft:
     """Build a reply draft whose recipients come only from the original message."""
     body = clean_body(body, pol.max_body_chars)
@@ -133,7 +157,7 @@ def build_reply(
         return str(value) if value is not None else None
 
     own = pol.own_addresses
-    reply_to = addresses_from_headers([hdr("Reply-To")])
+    reply_to = addresses_from_headers([hdr("Reply-To")]) if reply_to_policy != "from-only" else []
     sender = addresses_from_headers([hdr("From")])
     to = reply_to or sender
     orig_to = addresses_from_headers([hdr("To")])

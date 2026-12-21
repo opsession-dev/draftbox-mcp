@@ -66,6 +66,7 @@ class Settings:
     max_fetch_bytes: int
     max_results: int
     max_recipients: int
+    reply_to_policy: str
     allow_attachments: bool
     max_attachment_bytes: int
     audit_log_file: str | None
@@ -109,6 +110,13 @@ def _bool(env: Mapping[str, str], name: str, default: bool) -> bool:
     if value in ("0", "false", "no", "off"):
         return False
     raise ConfigError(f"{ENV_PREFIX}{name} must be true or false, got {raw!r}")
+
+
+def _choice(env: Mapping[str, str], name: str, default: str, choices: set[str]) -> str:
+    value = (_get(env, name, default) or default).lower()
+    if value not in choices:
+        raise ConfigError(f"{ENV_PREFIX}{name} must be one of {', '.join(sorted(choices))}")
+    return value
 
 
 def _list(env: Mapping[str, str], name: str, default: str = "") -> tuple[str, ...]:
@@ -214,13 +222,15 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     if subject_prefix and not subject_prefix.endswith(" "):
         subject_prefix += " "
 
+    listen_port = _int(env, "LISTEN_PORT", 8765)
+    local_hosts = f"127.0.0.1:{listen_port},localhost:{listen_port},[::1]:{listen_port}"
     return Settings(
         imap=imap,
         tokens=tokens,
         listen_host=_get(env, "LISTEN_HOST", "127.0.0.1"),
-        listen_port=_int(env, "LISTEN_PORT", 8765),
-        allowed_hosts=_list(env, "ALLOWED_HOSTS"),
-        readable_mailboxes=_list(env, "READABLE_MAILBOXES", "*"),
+        listen_port=listen_port,
+        allowed_hosts=_list(env, "ALLOWED_HOSTS", local_hosts),
+        readable_mailboxes=_list(env, "READABLE_MAILBOXES", "INBOX"),
         organize_targets=organize_targets,
         keyword_allowlist=keyword_allowlist,
         drafts_mailbox=_get(env, "DRAFTS_MAILBOX"),
@@ -234,6 +244,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         max_fetch_bytes=_int(env, "MAX_FETCH_BYTES", 10 * 1024 * 1024),
         max_results=_int(env, "MAX_RESULTS", 50),
         max_recipients=_int(env, "MAX_RECIPIENTS", 20),
+        reply_to_policy=_choice(env, "REPLY_TO_POLICY", "warn", {"from-only", "warn", "reply-to"}),
         allow_attachments=_bool(env, "ALLOW_ATTACHMENTS", False),
         max_attachment_bytes=_int(env, "MAX_ATTACHMENT_BYTES", 2 * 1024 * 1024),
         audit_log_file=_get(env, "AUDIT_LOG_FILE"),

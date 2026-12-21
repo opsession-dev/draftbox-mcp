@@ -24,3 +24,8 @@ unlisted keywords must remain unavailable.
 [private vulnerability reporting](https://github.com/opsession-dev/draftbox-mcp/security/advisories/new).
 
 Only the latest release is supported.
+
+The 0.3.0 defaults intentionally expose only INBOX and trust only localhost Host
+headers. Remote deployments must set `DRAFTBOX_ALLOWED_HOSTS` explicitly. Keyword
+changes are opt-in and limited to an allowlist. Attachment reading is opt-in and
+size-limited.

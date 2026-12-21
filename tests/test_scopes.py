@@ -44,6 +44,7 @@ def scoped_env(base_env, tokens_dir) -> dict[str, str]:
     return {
         **env,
         "DRAFTBOX_TOKENS_DIR": str(tokens_dir),
+        "DRAFTBOX_ALLOWED_HOSTS": "127.0.0.1:*",
         # Enable every optional tool, so the scopes are what limits each token.
         "DRAFTBOX_NEW_DRAFT_ALLOWLIST": "bob@example.org",
         "DRAFTBOX_ALLOW_ORGANIZE": "true",

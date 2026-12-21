@@ -32,6 +32,11 @@ def test_reply_prefers_reply_to():
     assert d.to == ["list@example.org"]
 
 
+def test_from_only_reply_policy_ignores_reply_to():
+    d = build_reply(make_mail(reply_to="list@example.org"), "hi", policy(), reply_to_policy="from-only")
+    assert d.to == ["alice@example.org"]
+
+
 def test_reply_all_excludes_own_and_duplicates():
     raw = make_mail(
         sender="alice@example.org",
@@ -142,3 +147,43 @@ def test_new_draft_subject_cleaned():
     d = build_new(["bob@example.org"], [], "Hi\r\nBcc: eve@evil.example", "b", policy())
     assert d.message["Subject"] == "Hi Bcc: eve@evil.example"
     assert b"\r\nBcc:" not in d.to_bytes()
+
+
+def _raw(**headers):
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    for name, value in headers.items():
+        msg[name.replace("_", "-")] = value
+    msg.set_content("hi")
+    return bytes(msg)
+
+
+import pytest  # noqa: E402
+
+from draftbox_mcp.drafts import reply_to_mismatch  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"From": "a@example.org"}, False),
+        ({"From": "a@example.org", "Reply_To": "b@example.org"}, False),
+        ({"From": "a@example.org", "Reply_To": "b@evil.example"}, True),
+        ({"From": "a@example.org", "Reply_To": "b@example.org, c@evil.example"}, True),
+        ({"Reply_To": "b@example.org"}, True),
+        ({"From": "a@Example.ORG", "Reply_To": "b@example.org"}, False),
+    ],
+)
+def test_reply_to_mismatch(headers, expected):
+    assert reply_to_mismatch(_raw(**headers)) is expected
+
+
+def test_draft_summary_warning_only_when_flagged():
+    from types import SimpleNamespace
+
+    from draftbox_mcp.server import _draft_summary
+
+    draft = SimpleNamespace(to=["b@evil.example"], cc=[], message={"Subject": "Re: x"})
+    assert "Warning: Reply-To" in _draft_summary("Drafts", draft, True)
+    assert "Warning" not in _draft_summary("Drafts", draft, False)

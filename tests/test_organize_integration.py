@@ -16,6 +16,9 @@ from draftbox_mcp.server import create_server
 pytestmark = pytest.mark.integration
 
 ORGANIZE = {"allow_organize": "true", "organize_targets": "Immobilien/*"}
+# Since 0.3.0 only INBOX is readable by default. The move tests exercise the
+# organize rules, so they make every mailbox readable to reach those checks.
+MOVE = {**ORGANIZE, "readable_mailboxes": "*"}
 KEYWORDS = {"allow_keywords": "true", "keyword_allowlist": "processed,follow-up"}
 
 
@@ -105,7 +108,7 @@ async def test_move_preserves_flags(setup, admin):
     admin.append("INBOX", make_mail(subject="read one", message_id="<b@x>"), flags=[b"\\Seen"])
     admin.append("INBOX", make_mail(subject="stays", message_id="<c@x>"))
     first, second, third = uids_in(admin, "INBOX")
-    server, audit = setup(**ORGANIZE)
+    server, audit = setup(**MOVE)
     async with Client(server) as client:
         res = await client.call_tool("move_messages", {"uids": [first, second], "target": "Immobilien/Makler"})
     assert not res.is_error, text_of(res)
@@ -123,7 +126,7 @@ async def test_move_rejections_move_nothing(setup, admin):
     admin.create_folder("Privat")
     admin.append("INBOX", make_mail())
     [uid] = uids_in(admin, "INBOX")
-    server, _ = setup(**ORGANIZE)
+    server, _ = setup(**MOVE)
     async with Client(server) as client:
         cases = [
             ({"uids": [uid], "target": "Privat"}, "outside"),
@@ -157,7 +160,7 @@ async def test_move_fallback_without_move_extension(setup, admin, monkeypatch):
     keep, move = uids_in(admin, "INBOX")
     original = IMAPClient.has_capability
     monkeypatch.setattr(IMAPClient, "has_capability", lambda self, cap: cap != "MOVE" and original(self, cap))
-    server, _ = setup(**ORGANIZE)
+    server, _ = setup(**MOVE)
     async with Client(server) as client:
         res = await client.call_tool("move_messages", {"uids": [move], "target": "Immobilien/Makler"})
     assert not res.is_error, text_of(res)
@@ -173,7 +176,7 @@ async def test_move_refused_without_move_and_uidplus(setup, admin, monkeypatch):
     monkeypatch.setattr(
         IMAPClient, "has_capability", lambda self, cap: cap not in ("MOVE", "UIDPLUS") and original(self, cap)
     )
-    server, _ = setup(**ORGANIZE)
+    server, _ = setup(**MOVE)
     async with Client(server) as client:
         res = await client.call_tool("move_messages", {"uids": [uid], "target": "Immobilien/Makler"})
     assert res.is_error and "refusing" in text_of(res)

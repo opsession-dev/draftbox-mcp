@@ -98,6 +98,8 @@ def make_settings(imap_server: dovecot.Dovecot, tmp_path: Path) -> Callable[...,
             "DRAFTBOX_IMAP_PASSWORD_FILE": str(pw),
             "DRAFTBOX_AUTH_TOKEN_FILE": str(tok),
             "DRAFTBOX_FROM": f"Agent Test <{imap_server.user}>",
+            # Test servers listen on a random port; the default only trusts LISTEN_PORT.
+            "DRAFTBOX_ALLOWED_HOSTS": "127.0.0.1:*",
         }
         env.update({f"DRAFTBOX_{k.upper()}": v for k, v in overrides.items()})
         return load_settings(env)

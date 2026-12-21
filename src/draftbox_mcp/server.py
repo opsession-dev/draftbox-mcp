@@ -30,7 +30,7 @@ from .content import (
     render_message,
     strip_invisible,
 )
-from .drafts import DraftError, DraftPolicy, build_new, build_reply
+from .drafts import DraftError, DraftPolicy, build_new, build_reply, reply_to_mismatch
 from .imap import MailStore, MailStoreError, SearchFilter
 from .tokens import TOOL_SCOPES, Client, TokenRegistry, current_client
 
@@ -386,12 +386,22 @@ def create_server(
         with reply_all also To/Cc). You cannot choose or add recipients.
         """
 
-        def work() -> tuple[str, Any]:
+        def work() -> tuple[str, Any, bool]:
             raw, _ = store.fetch_raw(mailbox, uid)
-            draft = build_reply(raw, body, policy, reply_all=reply_all, quote_original=quote_original)
-            return store.append_draft(draft.to_bytes()), draft
+            differs = reply_to_mismatch(raw)
+            draft = build_reply(
+                raw,
+                body,
+                policy,
+                reply_all=reply_all,
+                quote_original=quote_original,
+                reply_to_policy=settings.reply_to_policy,
+            )
+            return store.append_draft(draft.to_bytes()), draft, differs
 
-        drafts_box, draft = await run("create_reply_draft", work, mailbox=mailbox, uid=uid, reply_all=reply_all)
+        drafts_box, draft, reply_to_differs = await run(
+            "create_reply_draft", work, mailbox=mailbox, uid=uid, reply_all=reply_all
+        )
         ok(
             "create_reply_draft",
             mailbox=mailbox,
@@ -401,7 +411,7 @@ def create_server(
             cc=draft.cc,
             message_id=draft.message["Message-ID"],
         )
-        return _draft_summary(drafts_box, draft)
+        return _draft_summary(drafts_box, draft, reply_to_differs if settings.reply_to_policy == "warn" else False)
 
     if settings.new_draft_allowlist.enabled:
 
@@ -591,13 +601,15 @@ def _register_keyword_tool(server: MCPServer, store: MailStore, run: Any, ok: An
         return f"Keyword {keyword!r} {'set' if enabled else 'removed'} on UID {uid}."
 
 
-def _draft_summary(drafts_box: str, draft: Any) -> str:
+def _draft_summary(drafts_box: str, draft: Any, reply_to_differs: bool = False) -> str:
     lines = [
         f"Draft saved to {drafts_box!r}. It has NOT been sent; the user reviews and sends it.",
         f"To: {', '.join(draft.to)}",
     ]
     if draft.cc:
         lines.append(f"Cc: {', '.join(draft.cc)}")
+    if reply_to_differs:
+        lines.append("Warning: Reply-To is on a different domain from From. Check recipients carefully before sending.")
     # A reply subject is derived from the (untrusted) original subject.
     return "\n".join(lines) + "\n" + fence_untrusted(f"Subject: {draft.message['Subject']}")
 
