@@ -108,8 +108,8 @@ def test_folders_only_opened_readonly():
             if is_call and node.func.attr == "select_folder":
                 ro = {k.arg: k.value for k in node.keywords}.get("readonly")
                 assert isinstance(ro, ast.Constant), f"{path.name}:{node.lineno} readonly must be a literal"
-                assert ro.value is True or func == "move_messages", (
-                    f"{path.name}:{node.lineno} read-write select_folder outside move_messages"
+                assert ro.value is True or func in {"move_messages", "set_keyword"}, (
+                    f"{path.name}:{node.lineno} read-write select_folder outside an explicitly guarded write operation"
                 )
 
 

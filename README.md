@@ -61,6 +61,7 @@ draftbox enforces the rules in code and infrastructure:
 | `create_draft` | Only present when an allowlist is configured. Saves a new mail as a draft to allowlisted recipients. |
 | `create_mailbox` | Opt-in (`DRAFTBOX_ALLOW_ORGANIZE`). Creates a folder inside the allowed organize area. |
 | `move_messages` | Opt-in (`DRAFTBOX_ALLOW_ORGANIZE`). Moves up to 50 messages into an existing folder inside the allowed organize area. Read/unread flags stay unchanged. |
+| `set_keyword` | Opt-in (`DRAFTBOX_ALLOW_KEYWORDS`). Sets or removes only a configured lowercase keyword; system flags are rejected by configuration and never changed. |
 
 There's no send, delete, rename or flag tool, and there won't be one.
 
@@ -131,6 +132,8 @@ All settings are environment variables. Secrets are **files only**.
 | `DRAFTBOX_ALLOWED_HOSTS` | *(empty)* | Accepted `Host` headers, e.g. `127.0.0.1:8765,draftbox:8765`. Enables DNS-rebinding protection. |
 | `DRAFTBOX_READABLE_MAILBOXES` | `*` | Comma-separated glob patterns, e.g. `INBOX,Archiv/*` |
 | `DRAFTBOX_ALLOW_ORGANIZE` | `false` | Enables `create_mailbox` and `move_messages` |
+| `DRAFTBOX_ALLOW_KEYWORDS` | `false` | Enables keyword tagging |
+| `DRAFTBOX_KEYWORD_ALLOWLIST` | *(required if enabled)* | Comma-separated lowercase keyword atoms |
 | `DRAFTBOX_ORGANIZE_TARGETS` | *(required if organizing)* | Glob patterns of folders the agent may create and move into, e.g. `Immobilien/*`. Use the mailbox names exactly as `list_mailboxes` shows them (some servers use `.` instead of `/` as separator). Targets must also be readable. |
 | `DRAFTBOX_DRAFTS_MAILBOX` | auto | Drafts folder. Auto-detected via `\Drafts`, with fallbacks such as `Entwürfe`. |
 | `DRAFTBOX_FROM` | IMAP user | `From` of drafts, e.g. `Max Muster <max@example.com>` |

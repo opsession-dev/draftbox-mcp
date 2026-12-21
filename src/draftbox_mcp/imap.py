@@ -153,11 +153,13 @@ class MailStore:
         max_fetch_bytes: int,
         max_results: int,
         organize_patterns: Sequence[str] = (),
+        keyword_allowlist: Sequence[str] = (),
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self._settings = settings
         self._patterns = tuple(readable_patterns)
         self._organize_patterns = tuple(organize_patterns)
+        self._keyword_allowlist = frozenset(keyword_allowlist)
         self._drafts_override = drafts_mailbox
         self._max_fetch = max_fetch_bytes
         self.max_results = max_results
@@ -380,6 +382,31 @@ class MailStore:
             else:
                 raise MailStoreError("server supports neither MOVE nor UIDPLUS; refusing to move safely")
         return len(clean)
+
+    @property
+    def keywords_enabled(self) -> bool:
+        return bool(self._keyword_allowlist)
+
+    def set_keyword(self, mailbox: str, uid: int, keyword: str, *, enabled: bool = True) -> None:
+        """Set or remove one configured IMAP keyword, leaving system flags alone."""
+        if not self.keywords_enabled:
+            raise MailStoreError("keyword tagging is disabled (DRAFTBOX_ALLOW_KEYWORDS)")
+        if keyword not in self._keyword_allowlist:
+            raise MailStoreError("keyword is not in DRAFTBOX_KEYWORD_ALLOWLIST")
+        if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
+            raise MailStoreError("uid must be a positive integer")
+        with self._connect() as client:
+            self._require_readable(mailbox)
+            client.select_folder(mailbox, readonly=False)
+            if not client.has_capability("PERMANENTFLAGS"):
+                raise MailStoreError("server does not advertise permanent flags")
+            flags = client.folder_status(mailbox, ["PERMANENTFLAGS"]).get(b"PERMANENTFLAGS", ())
+            if b"\\*" not in flags and "\\*" not in flags:
+                raise MailStoreError("server does not allow permanent keywords")
+            if uid not in client.fetch([uid], [b"UID"]):
+                raise MailStoreError(f"message {uid} not found in {mailbox!r}")
+            operation = client.add_flags if enabled else client.remove_flags
+            operation([uid], [keyword.encode("ascii")], silent=True)
 
 
 def _parse_list_headers(parser: BytesHeaderParser, raw: bytes) -> dict[str, str]:
