@@ -100,6 +100,23 @@ def test_organize_config_rejected(base_env, targets):
         load_settings({**base_env, "DRAFTBOX_ALLOW_ORGANIZE": "true", "DRAFTBOX_ORGANIZE_TARGETS": targets})
 
 
+def test_keyword_config_disabled_by_default(base_env):
+    assert load_settings(base_env).keyword_allowlist == ()
+
+
+def test_keyword_config_enabled(base_env):
+    settings = load_settings(
+        {**base_env, "DRAFTBOX_ALLOW_KEYWORDS": "true", "DRAFTBOX_KEYWORD_ALLOWLIST": "processed,follow-up"}
+    )
+    assert settings.keyword_allowlist == ("processed", "follow-up")
+
+
+@pytest.mark.parametrize("keywords", ["", "\\Seen", "processed,processed", "bad keyword"])
+def test_keyword_config_rejected(base_env, keywords):
+    with pytest.raises(ConfigError):
+        load_settings({**base_env, "DRAFTBOX_ALLOW_KEYWORDS": "true", "DRAFTBOX_KEYWORD_ALLOWLIST": keywords})
+
+
 def test_from_with_newline_refused(base_env):
     with pytest.raises(ConfigError):
         load_settings({**base_env, "DRAFTBOX_FROM": "a@b.de\nBcc: x@y.de"})

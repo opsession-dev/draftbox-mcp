@@ -24,13 +24,13 @@ draftbox enforces the rules in code and infrastructure:
 
 | Guarantee | How it is enforced |
 |---|---|
-| The agent cannot send mail | No SMTP anywhere in the code (guarded by a test). The only write is an IMAP `APPEND` to the drafts folder. |
+| The agent cannot send mail | No SMTP anywhere in the code (guarded by a test). Writes are limited to draft `APPEND`, opt-in organization operations and opt-in allowlisted keywords. |
 | The agent never sees the mailbox password | The password is read from a file (Docker secret) inside the draftbox container. Passing it via environment variable is **refused** at startup. The agent only gets an HTTP bearer token. |
 | An injected mail cannot add recipients to a reply | `create_reply_draft` has no recipient parameters. Recipients are derived from the original message (`Reply-To`, else `From`; with `reply_all` also `To`/`Cc`). Unknown arguments such as `bcc` are rejected. |
 | New mails only go to known people | `create_draft` exists only if `DRAFTBOX_NEW_DRAFT_ALLOWLIST` is set, and every recipient must match it. Display names, comma lists and header injection are rejected. |
 | No Bcc, no hidden headers | Drafts are built server-side. A `Bcc` header is never written, and subjects and bodies are stripped of CR/LF/control and invisible characters. |
-| Reading changes nothing | Folders are opened with `EXAMINE` and bodies are fetched with `BODY.PEEK`, so no `\Seen` flags are set. Read-write access exists only inside `move_messages` (guarded by a test). |
-| Nothing is ever deleted | There's no tool or code path that deletes messages or folders, renames folders or changes flags. The only `\Deleted` use is the fallback for servers without `MOVE`, and it's restricted to exactly the moved UIDs (guarded by a test). |
+| Reading changes nothing | Folders are opened with `EXAMINE` and bodies are fetched with `BODY.PEEK`, so no `\Seen` flags are set. Read-write access exists only inside the guarded move and keyword operations. |
+| Nothing is ever deleted | There's no tool or code path that deletes messages or folders or renames folders. `\Deleted` is only used for the move fallback; keyword changes are limited to the configured allowlist. |
 | Organizing is opt-in and fenced | `create_mailbox` and `move_messages` exist only with `DRAFTBOX_ALLOW_ORGANIZE=true`. Targets must match `DRAFTBOX_ORGANIZE_TARGETS` (e.g. `Immobilien/*`; `*` is refused). INBOX, trash, spam, drafts and sent are always refused as targets. |
 | The model is told mail is untrusted | Every piece of mail content is wrapped in markers carrying a random nonce, so the content can't forge the end marker. Obviously hidden HTML (`display:none`, zero font size, `hidden`, zero-width characters) is removed. |
 | Everything is traceable | A JSON audit log records each tool call with its tool, mailbox, UID, recipients and outcome. Bodies and subjects are never logged. |
@@ -63,7 +63,7 @@ draftbox enforces the rules in code and infrastructure:
 | `move_messages` | Opt-in (`DRAFTBOX_ALLOW_ORGANIZE`). Moves up to 50 messages into an existing folder inside the allowed organize area. Read/unread flags stay unchanged. |
 | `set_keyword` | Opt-in (`DRAFTBOX_ALLOW_KEYWORDS`). Sets or removes only a configured lowercase keyword; system flags are rejected by configuration and never changed. |
 
-There's no send, delete, rename or flag tool, and there won't be one.
+There's no send, delete or rename tool. Keyword updates are opt-in and limited to configured user keywords; system flags are never exposed.
 
 > **Risk of organizing:** an injected mail could make the agent move other mails
 > out of your inbox to "hide" them (e.g. a bank notice). Keep the organize area

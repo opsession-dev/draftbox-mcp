@@ -397,16 +397,15 @@ class MailStore:
             raise MailStoreError("uid must be a positive integer")
         with self._connect() as client:
             self._require_readable(mailbox)
-            client.select_folder(mailbox, readonly=False)
-            if not client.has_capability("PERMANENTFLAGS"):
-                raise MailStoreError("server does not advertise permanent flags")
-            flags = client.folder_status(mailbox, ["PERMANENTFLAGS"]).get(b"PERMANENTFLAGS", ())
+            flags = client.select_folder(mailbox, readonly=False).get(b"PERMANENTFLAGS", ())
             if b"\\*" not in flags and "\\*" not in flags:
                 raise MailStoreError("server does not allow permanent keywords")
             if uid not in client.fetch([uid], [b"UID"]):
                 raise MailStoreError(f"message {uid} not found in {mailbox!r}")
-            operation = client.add_flags if enabled else client.remove_flags
-            operation([uid], [keyword.encode("ascii")], silent=True)
+            if enabled:
+                client.add_flags([uid], [keyword.encode("ascii")], silent=True)
+            else:
+                client.remove_flags([uid], [keyword.encode("ascii")], silent=True)
 
 
 def _parse_list_headers(parser: BytesHeaderParser, raw: bytes) -> dict[str, str]:

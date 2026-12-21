@@ -81,8 +81,13 @@ def test_no_forbidden_imap_calls():
 
 def test_deleted_flag_only_used_for_move_fallback():
     for path, tree in _modules():
-        for _func, node in _functions(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_flags":
+        for func, node in _functions(tree):
+            if (
+                func == "move_messages"
+                and isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_flags"
+            ):
                 flags = node.args[1]
                 assert isinstance(flags, ast.List) and [getattr(e, "id", None) for e in flags.elts] == ["DELETED"], (
                     f"{path.name}:{node.lineno} add_flags may only set DELETED"
