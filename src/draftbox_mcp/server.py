@@ -138,6 +138,11 @@ def create_server(
     async def list_messages(
         mailbox: Annotated[str, Field(description="Mailbox name as returned by list_mailboxes")] = "INBOX",
         limit: Annotated[int, Field(ge=1, le=200, description="Maximum number of messages to return")] = 20,
+        uid_min: Annotated[int | None, Field(ge=1, description="Smallest UID to include, for paging")] = None,
+        uid_max: Annotated[int | None, Field(ge=1, description="Largest UID to include, for paging")] = None,
+        order: Annotated[
+            str, Field(pattern="^(newest|oldest)$", description="Sort order within the UID range")
+        ] = "newest",
         unread_only: Annotated[bool, Field(description="Only messages without the \\Seen flag")] = False,
         since: Annotated[str | None, Field(description="Only messages on/after this date (YYYY-MM-DD)")] = None,
         before: Annotated[str | None, Field(description="Only messages before this date (YYYY-MM-DD)")] = None,
@@ -154,10 +159,20 @@ def create_server(
             subject_contains=subject_contains,
             text_contains=text_contains,
         )
-        messages, total = await run("list_messages", lambda: store.list_messages(mailbox, flt, limit), mailbox=mailbox)
+        page = await run(
+            "list_messages",
+            lambda: store.list_messages(mailbox, flt, limit, uid_min=uid_min, uid_max=uid_max, order=order),
+            mailbox=mailbox,
+        )
+        messages, total = page.messages, page.total
         ok("list_messages", mailbox=mailbox, returned=len(messages), total=total)
+        # The first line keeps its previous wording; paging metadata is a separate line.
+        metadata = "UIDVALIDITY {}; UIDNEXT {}.".format(
+            page.uidvalidity if page.uidvalidity is not None else "unknown",
+            page.uidnext if page.uidnext is not None else "unknown",
+        )
         if not messages:
-            return f"No matching messages in {mailbox!r}."
+            return f"No matching messages in {mailbox!r}.\n{metadata}"
         rows = []
         for m in messages:
             unread = "" if m.seen else " [unread]"
@@ -165,7 +180,7 @@ def create_server(
                 f"UID {m.uid}{unread} | {strip_invisible(m.date)} | From: {strip_invisible(m.sender)} "
                 f"| Subject: {strip_invisible(m.subject)}"
             )
-        header = f"{len(messages)} of {total} matching messages in {mailbox!r} (newest first)."
+        header = f"{len(messages)} of {total} matching messages in {mailbox!r} ({order} first).\n{metadata}"
         return header + "\n" + fence_untrusted("\n".join(rows))
 
     @server.tool(annotations=READ_ONLY)

@@ -55,7 +55,7 @@ draftbox enforces the rules in code and infrastructure:
 | Tool | Description |
 |---|---|
 | `list_mailboxes` | Lists the folders the agent may read. |
-| `list_messages` | Lists or searches messages, newest first. Filters: `unread_only`, `since`, `before`, `from_contains`, `subject_contains`, `text_contains`. |
+| `list_messages` | Lists or searches messages. Optional `uid_min`/`uid_max` (inclusive) and `order` (`newest`/`oldest`) support paging: for the next older page pass `uid_max` = smallest UID of the current page minus 1; to walk forward with `order=oldest` pass `uid_min` = largest UID of the current page plus 1; to poll for new mail pass `uid_min` = the previous `UIDNEXT`. A message that arrives during a call can show up in two polls, so de-duplicate by (`UIDVALIDITY`, UID). `limit` is capped at `DRAFTBOX_MAX_RESULTS`; compare the returned count with the total in the first line. A second text line reports `UIDVALIDITY` and `UIDNEXT` (`unknown` if the server omits them); if `UIDVALIDITY` changes, previously stored UIDs are void. Filters: `unread_only`, `since`, `before`, `from_contains`, `subject_contains`, `text_contains`. |
 | `read_message` | Reads one message: headers, text body (HTML converted to text) and attachment names and sizes. |
 | `create_reply_draft` | Saves a reply as a draft. Parameters: `uid`, `body`, `mailbox`, `reply_all`, `quote_original`. Takes no recipient parameters. |
 | `create_draft` | Only present when an allowlist is configured. Saves a new mail as a draft to allowlisted recipients. |
