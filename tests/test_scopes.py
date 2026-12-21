@@ -203,3 +203,70 @@ async def test_scope_check_runs_before_argument_check(scoped_app):
         res = await client.call_tool("create_reply_draft", {"uid": 1, "body": "hi", "bcc": "x@evil.example"})
     assert res.is_error and "not available" in res.content[0].text
     assert "Allowed:" not in res.content[0].text
+
+
+async def test_in_process_calls_get_nothing_unless_allowed(scoped_env):
+    settings = load_settings(scoped_env)
+    closed = create_server(settings, audit=AuditLog(stream=io.StringIO()))
+    async with Client(closed) as client:
+        assert (await client.list_tools()).tools == []
+        res = await client.call_tool("create_draft", {"to": ["bob@example.org"], "subject": "s", "body": "b"})
+    assert res.is_error and "not available" in res.content[0].text
+    opened = create_server(settings, audit=AuditLog(stream=io.StringIO()), allow_in_process=True)
+    async with Client(opened) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == READ_TOOLS | DRAFT_TOOLS | ORGANIZE_TOOLS
+
+
+@pytest.mark.parametrize("token", ["x" * 40, READ_TOKEN[:-1], TOKEN])
+def test_unknown_token_gets_401(scoped_app, token):
+    import httpx
+
+    url, _ = scoped_app
+    r = httpx.post(
+        f"{url}/mcp", headers={"Authorization": f"Bearer {token}"}, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    )
+    assert r.status_code == 401
+
+
+async def test_legacy_token_lists_every_enabled_tool(scoped_env, secret_files):
+    settings = load_settings({**scoped_env, "DRAFTBOX_AUTH_TOKEN_FILE": secret_files["DRAFTBOX_AUTH_TOKEN_FILE"]})
+    server = create_server(settings, audit=AuditLog(stream=io.StringIO()))
+    with _Server(create_app(settings, server)) as url:
+        assert await _tools(url, TOKEN) == READ_TOOLS | DRAFT_TOOLS | ORGANIZE_TOOLS
+        assert await _tools(url, READ_TOKEN) == READ_TOOLS
+
+
+async def test_unknown_tool_name_is_not_audited(scoped_app):
+    url, stream = scoped_app
+    async with (
+        httpx2.AsyncClient(headers={"Authorization": f"Bearer {READ_TOKEN}"}) as http,
+        Client(streamable_http_client(f"{url}/mcp", http_client=http)) as client,
+    ):
+        res = await client.call_tool("x" * 5000, {})
+    assert res.is_error
+    assert "x" * 100 not in stream.getvalue()
+
+
+def test_legacy_token_with_whitespace_refused(base_env, tmp_path):
+    (tmp_path / "spaced").write_text("a" * 20 + " " + "b" * 20)
+    with pytest.raises(ConfigError, match="whitespace"):
+        load_settings({**base_env, "DRAFTBOX_AUTH_TOKEN_FILE": str(tmp_path / "spaced")})
+
+
+@pytest.mark.integration
+async def test_read_token_reads_and_audit_names_client(make_settings, make_store, admin, tokens_dir):
+    from conftest import make_mail
+
+    admin.append("INBOX", make_mail(subject="Scoped read"))
+    settings = make_settings(tokens_dir=str(tokens_dir))
+    stream = io.StringIO()
+    server = create_server(settings, store=make_store(settings), audit=AuditLog(stream=stream))
+    with _Server(create_app(settings, server)) as url:
+        async with (
+            httpx2.AsyncClient(headers={"Authorization": f"Bearer {READ_TOKEN}"}) as http,
+            Client(streamable_http_client(f"{url}/mcp", http_client=http)) as client,
+        ):
+            res = await client.call_tool("list_messages", {})
+    assert not res.is_error and "Scoped read" in res.content[0].text
+    entries = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert entries[-1]["client"] == "importer" and entries[-1]["outcome"] == "ok"

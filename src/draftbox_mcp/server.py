@@ -69,7 +69,20 @@ def _draft_policy(settings: Settings) -> DraftPolicy:
     )
 
 
-def create_server(settings: Settings, store: MailStore | None = None, audit: AuditLog | None = None) -> MCPServer:
+def create_server(
+    settings: Settings,
+    store: MailStore | None = None,
+    audit: AuditLog | None = None,
+    *,
+    allow_in_process: bool = False,
+) -> MCPServer:
+    """Build the MCP server.
+
+    Every call must come over HTTP with a known bearer token; its scope decides
+    which tools it gets. ``allow_in_process=True`` additionally gives calls without
+    an HTTP request (an in-process client, as in tests) every tool. Never set it
+    for a server that is reachable from outside the process.
+    """
     store = store or MailStore(
         settings.imap,
         readable_patterns=settings.readable_mailboxes,
@@ -240,7 +253,7 @@ def create_server(settings: Settings, store: MailStore | None = None, audit: Aud
 
     # Outermost first: the scope check runs before argument validation, so a
     # token without the scope learns nothing about the tool's arguments.
-    server.middleware.append(_enforce_scopes(settings.tokens, audit))
+    server.middleware.append(_enforce_scopes(settings.tokens, audit, allow_in_process=allow_in_process))
     server.middleware.append(_reject_unknown_arguments(server, audit))
     return server
 
@@ -289,26 +302,29 @@ def _register_organize_tools(server: MCPServer, store: MailStore, run: Any, ok: 
 NO_ACCESS = Client("unauthenticated", frozenset())
 
 
-def _enforce_scopes(tokens: TokenRegistry, audit: AuditLog) -> Callable[..., Awaitable[Any]]:
+def _enforce_scopes(tokens: TokenRegistry, audit: AuditLog, *, allow_in_process: bool) -> Callable[..., Awaitable[Any]]:
     """Give each token only the tools of its scope (see ``tokens.py``).
 
     ``tools/list`` hides tools outside the scope, ``tools/call`` rejects them and
-    writes an audit entry with the client name. The HTTP layer already refuses
-    unknown tokens; if a request still arrives here without one, it gets no tools.
-    Without transport headers (in-process use, tests) nothing is restricted.
+    writes an audit entry with the client name. Fails closed: a request without
+    a known token (the HTTP layer should already have refused it) or without an
+    HTTP request at all gets no tools, unless ``allow_in_process`` is set for the
+    latter.
     """
 
     async def middleware(ctx: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
-        headers = getattr(ctx.request, "headers", None)  # the HTTP request; None in-process
-        if headers is None:
+        headers = getattr(ctx.request, "headers", None)  # the Starlette request; None in-process
+        if headers is None and allow_in_process:
             return await call_next(ctx)
-        client = tokens.lookup(headers.get("authorization")) or NO_ACCESS
+        client = (tokens.lookup(headers.get("authorization")) if headers is not None else None) or NO_ACCESS
         reset = current_client.set(client)
         try:
             if ctx.method == "tools/call":
                 params = ctx.params if isinstance(ctx.params, dict) else {}
                 name = params.get("name")
-                if isinstance(name, str) and not client.may_use(name):
+                # Unknown names fall through to the SDK's "unknown tool" error, so a
+                # client can't write arbitrary strings into the audit log.
+                if isinstance(name, str) and name in TOOL_SCOPES and not client.may_use(name):
                     audit.record(name, "denied", error="tool not in token scope")
                     text = f"{name} is not available for this token (client {client.name!r})."
                     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)

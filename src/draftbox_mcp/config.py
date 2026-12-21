@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .addresses import AddressAllowlist, extract_address, normalize_address
-from .tokens import LEGACY_CLIENT, SCOPES, Client, TokenConfigError, TokenRegistry, load_tokens_dir
+from .tokens import LEGACY_CLIENT, SCOPES, Client, TokenConfigError, TokenRegistry, check_token, load_tokens_dir
 
 ENV_PREFIX = "DRAFTBOX_"
 
@@ -137,17 +137,15 @@ def _load_tokens(env: Mapping[str, str]) -> TokenRegistry:
     entries: list[tuple[str, Client]] = []
     tokens_dir = _get(env, "TOKENS_DIR")
     legacy_file = _get(env, "AUTH_TOKEN_FILE")
-    if tokens_dir is None or legacy_file is not None:
-        token = read_secret_file(legacy_file or "/run/secrets/draftbox_token", "auth token")
-        if len(token) < MIN_TOKEN_LENGTH:
-            raise ConfigError(f"auth token must be at least {MIN_TOKEN_LENGTH} characters (use: openssl rand -hex 32)")
-        entries.append((token, Client(LEGACY_CLIENT, SCOPES["all"])))
     try:
+        if tokens_dir is None or legacy_file is not None:
+            token = read_secret_file(legacy_file or "/run/secrets/draftbox_token", "auth token")
+            entries.append((check_token(token, "auth token", MIN_TOKEN_LENGTH), Client(LEGACY_CLIENT, SCOPES["all"])))
         if tokens_dir is not None:
             entries += load_tokens_dir(tokens_dir, MIN_TOKEN_LENGTH)
         return TokenRegistry(entries)
     except TokenConfigError as exc:
-        raise ConfigError(f"{ENV_PREFIX}TOKENS_DIR: {exc}") from exc
+        raise ConfigError(str(exc)) from exc
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
