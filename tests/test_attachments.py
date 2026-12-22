@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
 from email.message import EmailMessage
 
+import jsonschema
 import pytest
 from mcp import Client
 
@@ -81,6 +83,32 @@ async def test_tool_only_with_opt_in(make):
     async with Client(make(raw, allow_attachments="true")) as client:
         res = await client.call_tool("read_attachment", {"uid": 1, "index": 1})
     assert not res.is_error and "JVBERg==" in res.content[0].text
+
+
+@pytest.mark.parametrize("kind", ["application/pdf", "image/png"])
+async def test_attachment_structured_content_matches_text_and_schema(make, kind):
+    payload = b"\x00binary\xff"
+    async with Client(make(mail_with(kind, payload), allow_attachments="true")) as client:
+        tool = next(t for t in (await client.list_tools()).tools if t.name == "read_attachment")
+        result = await client.call_tool("read_attachment", {"uid": 42, "index": 1})
+    assert not result.is_error
+    data = result.structured_content
+    jsonschema.validate(data, tool.output_schema)
+    encoded = base64.b64encode(payload).decode("ascii")
+    assert data == {
+        "schema_version": 1,
+        "untrusted": True,
+        "uid": 42,
+        "mailbox": "INBOX",
+        "index": 1,
+        "filename": "file",
+        "content_type": kind,
+        "size": len(payload),
+        "base64": encoded,
+    }
+    text = result.content[0].text
+    assert "UNTRUSTED" in text
+    assert text.endswith(f"Content-Type: {kind}\nSize: {len(payload)}\nBase64 (untrusted content): {encoded}")
 
 
 async def test_truncated_message_gives_no_partial_attachment(make):

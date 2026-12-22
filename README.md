@@ -68,13 +68,19 @@ There's no send, delete or rename tool. Keyword updates are opt-in and limited t
 
 ### Structured results
 
-`list_mailboxes`, `list_messages` and `read_message` return the text shown above
+`list_mailboxes`, `list_messages`, `read_message` and the optional `read_attachment` return the text shown above
 **and** a JSON copy (`structuredContent`, schema in each tool's `outputSchema`).
 Every object has `schema_version: 1` and `untrusted: true`. `list_messages` adds
 `uidvalidity`, `uidnext` (or `null` if the server doesn't report them), `total`
 and per message `uid`, `date_iso` (ISO 8601, without offset for `-0000` dates, `null` if unparsable), `from_addr`, `from_name`, `to`, `subject`,
 `seen` and `size`. `read_message` adds `headers`, `body`, `body_source`,
 `truncated`, `hidden_content_removed` and `attachments`.
+
+When enabled, `read_attachment` includes `mailbox`, `uid`, `index`, `filename`,
+`content_type`, `size` (decoded bytes) and `base64`. Decode the structured field
+directly. Treat the filename as display text and never use it as a storage path.
+The same encoded payload appears in both response parts. Allow for both copies
+when setting transport limits.
 
 The text is unchanged and fenced as untrusted. The JSON copy is **not** fenced:
 it contains the same third-party mail content. Invisible and control characters
