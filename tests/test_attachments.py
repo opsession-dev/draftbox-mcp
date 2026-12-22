@@ -126,3 +126,27 @@ async def test_read_message_links(make):
     assert linked.structured_content["links"] == ["https://example.org/expose"]
     assert linked.structured_content["links_complete"] is True
     assert "UNTRUSTED" in linked.content[0].text
+
+
+@pytest.mark.integration
+async def test_attachment_matches_message_over_imap(admin, make_settings, make_store):
+    payload = b"%PDF-1.7\nSynthetic\n%%EOF"
+    admin.append("INBOX", mail_with("application/pdf", payload))
+    admin.select_folder("INBOX")
+    uid = admin.search("ALL")[0]
+    settings = make_settings(allow_attachments="true")
+    server = create_server(
+        settings, store=make_store(settings), audit=AuditLog(stream=io.StringIO()), allow_in_process=True
+    )
+    async with Client(server) as client:
+        schemas = {tool.name: tool.output_schema for tool in (await client.list_tools()).tools}
+        message = await client.call_tool("read_message", {"uid": uid})
+        record = message.structured_content["attachments"][0]
+        attachment = await client.call_tool("read_attachment", {"uid": uid, "index": record["index"]})
+    data = attachment.structured_content
+    jsonschema.validate(data, schemas["read_attachment"])
+    assert data["untrusted"] is True and data["schema_version"] == 1
+    assert (data["mailbox"], data["uid"]) == ("INBOX", uid)
+    assert all(data[key] == value for key, value in record.items())
+    assert base64.b64decode(data["base64"], validate=True) == payload
+    assert b"\\Seen" not in admin.get_flags([uid])[uid]
