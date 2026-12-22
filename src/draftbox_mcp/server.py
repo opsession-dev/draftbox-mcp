@@ -88,6 +88,14 @@ class AttachmentRecord(BaseModel):
     size: int
 
 
+class ReadAttachmentOutput(AttachmentRecord):
+    schema_version: int = SCHEMA_VERSION
+    untrusted: bool = True
+    uid: int
+    mailbox: str
+    base64: str
+
+
 class ReadMessageOutput(BaseModel):
     schema_version: int = SCHEMA_VERSION
     untrusted: bool = True
@@ -345,7 +353,7 @@ def create_server(
             uid: Annotated[int, Field(ge=1, description="UID from list_messages")],
             index: Annotated[int, Field(ge=1, description="1-based attachment index from read_message")],
             mailbox: Annotated[str, Field(description="Mailbox the UID belongs to")] = "INBOX",
-        ) -> str:
+        ) -> ReadAttachmentOutput:
             """Return one PDF or image attachment as base64 (opt-in). Its content is untrusted."""
 
             def work() -> tuple[str, str, bytes]:
@@ -367,10 +375,20 @@ def create_server(
                 size=len(payload),
             )
             encoded = base64.b64encode(payload).decode("ascii")
-            return (
+            text = (
                 f"Attachment {index}: {fence_untrusted(filename)}\nContent-Type: {content_type}\n"
                 f"Size: {len(payload)}\nBase64 (untrusted content): {encoded}"
             )
+            data = ReadAttachmentOutput(
+                uid=uid,
+                mailbox=mailbox,
+                index=index,
+                filename=_clean(filename),
+                content_type=content_type,
+                size=len(payload),
+                base64=encoded,
+            )
+            return _result(text, data)
 
     @server.tool(annotations=WRITES_DRAFT)
     async def create_reply_draft(

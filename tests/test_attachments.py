@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
 from email.message import EmailMessage
 
+import jsonschema
 import pytest
 from mcp import Client
 
@@ -83,6 +85,32 @@ async def test_tool_only_with_opt_in(make):
     assert not res.is_error and "JVBERg==" in res.content[0].text
 
 
+@pytest.mark.parametrize("kind", ["application/pdf", "image/png"])
+async def test_attachment_structured_content_matches_text_and_schema(make, kind):
+    payload = b"\x00binary\xff"
+    async with Client(make(mail_with(kind, payload), allow_attachments="true")) as client:
+        tool = next(t for t in (await client.list_tools()).tools if t.name == "read_attachment")
+        result = await client.call_tool("read_attachment", {"uid": 42, "index": 1})
+    assert not result.is_error
+    data = result.structured_content
+    jsonschema.validate(data, tool.output_schema)
+    encoded = base64.b64encode(payload).decode("ascii")
+    assert data == {
+        "schema_version": 1,
+        "untrusted": True,
+        "uid": 42,
+        "mailbox": "INBOX",
+        "index": 1,
+        "filename": "file",
+        "content_type": kind,
+        "size": len(payload),
+        "base64": encoded,
+    }
+    text = result.content[0].text
+    assert "UNTRUSTED" in text
+    assert text.endswith(f"Content-Type: {kind}\nSize: {len(payload)}\nBase64 (untrusted content): {encoded}")
+
+
 async def test_truncated_message_gives_no_partial_attachment(make):
     async with Client(make(mail_with("application/pdf", b"%PDF"), truncated=True, allow_attachments="true")) as client:
         res = await client.call_tool("read_attachment", {"uid": 1, "index": 1})
@@ -98,3 +126,27 @@ async def test_read_message_links(make):
     assert linked.structured_content["links"] == ["https://example.org/expose"]
     assert linked.structured_content["links_complete"] is True
     assert "UNTRUSTED" in linked.content[0].text
+
+
+@pytest.mark.integration
+async def test_attachment_matches_message_over_imap(admin, make_settings, make_store):
+    payload = b"%PDF-1.7\nSynthetic\n%%EOF"
+    admin.append("INBOX", mail_with("application/pdf", payload))
+    admin.select_folder("INBOX")
+    uid = admin.search("ALL")[0]
+    settings = make_settings(allow_attachments="true")
+    server = create_server(
+        settings, store=make_store(settings), audit=AuditLog(stream=io.StringIO()), allow_in_process=True
+    )
+    async with Client(server) as client:
+        schemas = {tool.name: tool.output_schema for tool in (await client.list_tools()).tools}
+        message = await client.call_tool("read_message", {"uid": uid})
+        record = message.structured_content["attachments"][0]
+        attachment = await client.call_tool("read_attachment", {"uid": uid, "index": record["index"]})
+    data = attachment.structured_content
+    jsonschema.validate(data, schemas["read_attachment"])
+    assert data["untrusted"] is True and data["schema_version"] == 1
+    assert (data["mailbox"], data["uid"]) == ("INBOX", uid)
+    assert all(data[key] == value for key, value in record.items())
+    assert base64.b64decode(data["base64"], validate=True) == payload
+    assert b"\\Seen" not in admin.get_flags([uid])[uid]
