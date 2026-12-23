@@ -75,7 +75,7 @@ jobs:
           provenance: true
           sbom: true
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.0
+        uses: sigstore/cosign-installer@v4.1.4
       - name: Sign image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
